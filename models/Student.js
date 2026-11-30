@@ -103,11 +103,35 @@ const studentSchema = new mongoose.Schema(
         internshipDomain: {
             type: String,
             enum: [
+                "React JS Development",
                 "Full Stack Python",
                 "Full Stack Java",
                 "Full Stack MERN",
                 "Full Stack MEAN"
             ]
+        },
+
+        // My Program Details
+        joiningDate: {
+            type: Date,
+            default: null
+        },
+
+        batchName: {
+            type: String,
+            trim: true,
+            default: ""
+        },
+
+        internshipStatus: {
+            type: String,
+            enum: [
+                "Upcoming",
+                "Active",
+                "Completed",
+                "On Hold"
+            ],
+            default: "Upcoming"
         },
 
         // Skills
@@ -147,6 +171,14 @@ const studentSchema = new mongoose.Schema(
             type: String,
             trim: true,
             default: ""
+        },
+
+        // Linked Student Login Account
+        userId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            default: null,
+            index: true
         },
 
         // Admin who created this record

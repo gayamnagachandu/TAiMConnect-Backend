@@ -1,6 +1,7 @@
 
 const mongoose = require("mongoose");
 const Student = require("../models/Student");
+const User = require("../models/User");
 const sendEmail = require("../utils/sendEmail");
 
 // =====================================
@@ -24,6 +25,9 @@ const studentFields = [
     "score",
     "internshipDuration",
     "internshipDomain",
+    "joiningDate",
+    "batchName",
+    "internshipStatus",
     "presentSkills",
     "experienceType",
     "experienceYears",
@@ -32,7 +36,10 @@ const studentFields = [
     "careerGoalDescription"
 ];
 
-// Get student data
+// =====================================
+// COMMON HELPERS
+// =====================================
+
 const getStudentData = (body) => {
     const data = {};
 
@@ -45,17 +52,82 @@ const getStudentData = (body) => {
     return data;
 };
 
-// Get admin ID
 const getAdminId = (req) => {
     return req.user?.id || req.user?._id;
 };
 
-// Validate MongoDB ID
 const isValidId = (id) => {
     return mongoose.Types.ObjectId.isValid(id);
 };
 
-// Escape HTML
+const isAdmin = (req, res) => {
+    if (req.user?.role !== "admin") {
+        res.status(403).json({
+            success: false,
+            message: "Only admins can access this resource"
+        });
+
+        return false;
+    }
+
+    return true;
+};
+
+// =====================================
+// VALIDATE STUDENT LOGIN ACCOUNT
+// =====================================
+
+const validateStudentUser = async (
+    userId,
+    currentStudentId = null
+) => {
+    if (!userId) {
+        return {
+            valid: true,
+            user: null
+        };
+    }
+
+    if (!isValidId(userId)) {
+        return {
+            valid: false,
+            message: "Invalid student user ID"
+        };
+    }
+
+    const user = await User.findById(userId);
+
+    if (!user || user.role !== "student") {
+        return {
+            valid: false,
+            message: "Student login account not found"
+        };
+    }
+
+    const existingLink = await Student.findOne({
+        userId: user._id,
+        ...(currentStudentId
+            ? { _id: { $ne: currentStudentId } }
+            : {})
+    });
+
+    if (existingLink) {
+        return {
+            valid: false,
+            message: "This login account is already linked to another student"
+        };
+    }
+
+    return {
+        valid: true,
+        user
+    };
+};
+
+// =====================================
+// HTML ESCAPE HELPER
+// =====================================
+
 const escapeHtml = (value) => {
     return String(value).replace(/[&<>"']/g, (char) => {
         const entities = {
@@ -70,13 +142,11 @@ const escapeHtml = (value) => {
     });
 };
 
-
 // =====================================
-// COMMON PERSONALIZED WELCOME EMAIL
+// SEND WELCOME EMAIL
 // =====================================
 
 const sendWelcomeEmail = async (student) => {
-
     const studentName =
         `${student.firstName || ""} ${student.lastName || ""}`.trim()
         || "Student";
@@ -86,6 +156,10 @@ const sendWelcomeEmail = async (student) => {
 
     const duration =
         student.internshipDuration || "As per your program";
+
+    const joiningDate = student.joiningDate
+        ? new Date(student.joiningDate).toLocaleDateString("en-IN")
+        : "To be announced";
 
     const subject =
         `Welcome to TAiM AI Mentors, ${studentName}!`;
@@ -97,6 +171,8 @@ Welcome to TAiM AI Mentors!
 
 Your registration for the ${courseName} course has been successfully completed.
 
+Internship Domain: ${courseName}
+Joining Date: ${joiningDate}
 Internship Duration: ${duration}
 
 We are happy to have you with us. Best wishes for your learning journey!
@@ -114,6 +190,16 @@ TAiM AI Mentors Team
             Your registration for the
             <b>${escapeHtml(courseName)}</b>
             course has been successfully completed.
+        </p>
+
+        <p>
+            <b>Internship Domain:</b>
+            ${escapeHtml(courseName)}
+        </p>
+
+        <p>
+            <b>Joining Date:</b>
+            ${escapeHtml(joiningDate)}
         </p>
 
         <p>
@@ -140,13 +226,15 @@ TAiM AI Mentors Team
     );
 };
 
-
 // =====================================
-// 1. ADD STUDENT + AUTOMATIC WELCOME EMAIL
+// 1. ADD STUDENT (ADMIN ONLY)
+// AUTOMATIC USER ACCOUNT LINKING
 // =====================================
 
 const addStudent = async (req, res) => {
     try {
+        if (!isAdmin(req, res)) return;
+
         const adminId = getAdminId(req);
 
         if (!adminId || !isValidId(adminId)) {
@@ -158,30 +246,118 @@ const addStudent = async (req, res) => {
 
         const studentData = getStudentData(req.body);
 
-        const existingStudent = await Student.findOne({
-            email: studentData.email
-        });
-
-        if (existingStudent) {
-            return res.status(409).json({
+        // Validate email
+        if (
+            typeof studentData.email !== "string" ||
+            !studentData.email.trim()
+        ) {
+            return res.status(400).json({
                 success: false,
-                message: "Student with this email already exists"
+                message: "Student email is required"
             });
         }
 
-        // Save student in MongoDB
+        // Normalize email
+        const studentEmail = studentData.email
+            .trim()
+            .toLowerCase();
+
+        studentData.email = studentEmail;
+
+        // Find existing student login account
+        const loginUser = await User.findOne({
+            email: studentEmail,
+            role: "student"
+        });
+
+        if (!loginUser) {
+            return res.status(404).json({
+                success: false,
+                message: "Student login account not found. Please ask the student to register first."
+            });
+        }
+
+        // Check existing Student record
+        const existingStudent = await Student.findOne({
+            email: studentEmail
+        });
+
+        // CASE 1: Existing Student record
+        if (existingStudent) {
+
+            // Already linked to the same account
+            if (
+                existingStudent.userId &&
+                existingStudent.userId.toString() ===
+                loginUser._id.toString()
+            ) {
+                return res.status(200).json({
+                    success: true,
+                    message: "Student record is already linked to this login account",
+                    student: existingStudent
+                });
+            }
+
+            // Do not overwrite another account link
+            if (existingStudent.userId) {
+                return res.status(409).json({
+                    success: false,
+                    message: "This student record is already linked to another account"
+                });
+            }
+
+            // Validate account link
+            const validation = await validateStudentUser(
+                loginUser._id,
+                existingStudent._id
+            );
+
+            if (!validation.valid) {
+                return res.status(409).json({
+                    success: false,
+                    message: validation.message
+                });
+            }
+
+            // Link existing record without deleting data
+            existingStudent.userId = loginUser._id;
+
+            // Assign admin who is linking this record
+            existingStudent.createdBy = adminId;
+
+            await existingStudent.save();
+
+            return res.status(200).json({
+                success: true,
+                message: "Existing student record linked successfully",
+                student: existingStudent
+            });
+        }
+
+        // CASE 2: Create a new Student record
+        const validation = await validateStudentUser(
+            loginUser._id
+        );
+
+        if (!validation.valid) {
+            return res.status(409).json({
+                success: false,
+                message: validation.message
+            });
+        }
+
         const student = await Student.create({
             ...studentData,
+            userId: loginUser._id,
             createdBy: adminId
         });
 
-        // Send Welcome Email
+        // Send welcome email
         let welcomeEmailSent = false;
 
         try {
             await sendWelcomeEmail(student);
             welcomeEmailSent = true;
-
         } catch (emailError) {
             console.error(
                 "Welcome Email Error:",
@@ -191,7 +367,7 @@ const addStudent = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message: "Student added successfully",
+            message: "Student added and login account linked successfully",
             welcomeEmailSent,
             emailMessage: welcomeEmailSent
                 ? "Welcome email sent successfully"
@@ -223,18 +399,16 @@ const addStudent = async (req, res) => {
     }
 };
 
-
 // =====================================
-// 2. GET ALL STUDENTS
+// 2. GET ALL STUDENTS (ADMIN ONLY)
 // =====================================
 
 const getAllStudents = async (req, res) => {
     try {
-        const adminId = getAdminId(req);
+        if (!isAdmin(req, res)) return;
 
-        const students = await Student.find({
-            createdBy: adminId
-        }).sort({ createdAt: -1 });
+        const students = await Student.find({})
+            .sort({ createdAt: -1 });
 
         return res.status(200).json({
             success: true,
@@ -252,13 +426,14 @@ const getAllStudents = async (req, res) => {
     }
 };
 
-
 // =====================================
-// 3. GET STUDENT BY ID
+// 3. GET STUDENT BY ID (ADMIN ONLY)
 // =====================================
 
 const getStudentById = async (req, res) => {
     try {
+        if (!isAdmin(req, res)) return;
+
         const { id } = req.params;
 
         if (!isValidId(id)) {
@@ -292,13 +467,14 @@ const getStudentById = async (req, res) => {
     }
 };
 
-
 // =====================================
-// 4. UPDATE STUDENT
+// 4. UPDATE STUDENT (ADMIN ONLY)
 // =====================================
 
 const updateStudent = async (req, res) => {
     try {
+        if (!isAdmin(req, res)) return;
+
         const { id } = req.params;
 
         if (!isValidId(id)) {
@@ -308,7 +484,59 @@ const updateStudent = async (req, res) => {
             });
         }
 
+        const existingStudent = await Student.findById(id);
+
+        if (!existingStudent) {
+            return res.status(404).json({
+                success: false,
+                message: "Student not found"
+            });
+        }
+
         const studentData = getStudentData(req.body);
+
+        // Normalize email if supplied
+        if (studentData.email !== undefined) {
+            if (
+                typeof studentData.email !== "string" ||
+                !studentData.email.trim()
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Valid student email is required"
+                });
+            }
+
+            studentData.email = studentData.email
+                .trim()
+                .toLowerCase();
+        }
+
+        // Update User account link only when explicitly supplied
+        if (req.body.userId !== undefined) {
+
+            if (
+                req.body.userId === "" ||
+                req.body.userId === null
+            ) {
+                studentData.userId = null;
+
+            } else {
+                const validation = await validateStudentUser(
+                    req.body.userId,
+                    id
+                );
+
+                if (!validation.valid) {
+                    return res.status(400).json({
+                        success: false,
+                        message: validation.message
+                    });
+                }
+
+                studentData.userId = validation.user._id;
+            }
+        }
 
         const student = await Student.findByIdAndUpdate(
             id,
@@ -318,13 +546,6 @@ const updateStudent = async (req, res) => {
                 runValidators: true
             }
         );
-
-        if (!student) {
-            return res.status(404).json({
-                success: false,
-                message: "Student not found"
-            });
-        }
 
         return res.status(200).json({
             success: true,
@@ -356,13 +577,14 @@ const updateStudent = async (req, res) => {
     }
 };
 
-
 // =====================================
-// 5. DELETE STUDENT
+// 5. DELETE STUDENT (ADMIN ONLY)
 // =====================================
 
 const deleteStudent = async (req, res) => {
     try {
+        if (!isAdmin(req, res)) return;
+
         const { id } = req.params;
 
         if (!isValidId(id)) {
@@ -396,15 +618,15 @@ const deleteStudent = async (req, res) => {
     }
 };
 
-
 // =====================================
-// 6. MANUAL SEND PERSONALIZED WELCOME EMAIL
+// 6. MANUAL SEND WELCOME EMAIL (ADMIN)
 // =====================================
 
 const sendStudentEmail = async (req, res) => {
     try {
+        if (!isAdmin(req, res)) return;
+
         const { id } = req.params;
-        const adminId = getAdminId(req);
 
         if (!isValidId(id)) {
             return res.status(400).json({
@@ -413,18 +635,7 @@ const sendStudentEmail = async (req, res) => {
             });
         }
 
-        if (!adminId || !isValidId(adminId)) {
-            return res.status(401).json({
-                success: false,
-                message: "Invalid admin authentication"
-            });
-        }
-
-        // Find student created by logged-in admin
-        const student = await Student.findOne({
-            _id: id,
-            createdBy: adminId
-        });
+        const student = await Student.findById(id);
 
         if (!student) {
             return res.status(404).json({
@@ -433,7 +644,6 @@ const sendStudentEmail = async (req, res) => {
             });
         }
 
-        // Automatically send student name and selected course
         await sendWelcomeEmail(student);
 
         return res.status(200).json({
@@ -443,6 +653,7 @@ const sendStudentEmail = async (req, res) => {
             studentName:
                 `${student.firstName || ""} ${student.lastName || ""}`.trim(),
             course: student.internshipDomain,
+            joiningDate: student.joiningDate,
             internshipDuration: student.internshipDuration
         });
 
@@ -456,6 +667,73 @@ const sendStudentEmail = async (req, res) => {
     }
 };
 
+// =====================================
+// 7. GET MY PROGRAM
+// ADMIN: ALL STUDENTS
+// STUDENT: OWN DETAILS ONLY
+// =====================================
+
+const getMyProgram = async (req, res) => {
+    try {
+
+        // ADMIN LOGIN
+        if (req.user?.role === "admin") {
+
+            const students = await Student.find({})
+                .sort({ createdAt: -1 });
+
+            return res.status(200).json({
+                success: true,
+                role: "admin",
+                count: students.length,
+                students
+            });
+        }
+
+        // STUDENT LOGIN
+        if (req.user?.role === "student") {
+
+            const userId = req.user.id || req.user._id;
+
+            if (!userId || !isValidId(userId)) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Invalid user authentication"
+                });
+            }
+
+            const student = await Student.findOne({
+                userId: new mongoose.Types.ObjectId(userId)
+            });
+
+            if (!student) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Your program details are not available"
+                });
+            }
+
+            return res.status(200).json({
+                success: true,
+                role: "student",
+                student
+            });
+        }
+
+        return res.status(403).json({
+            success: false,
+            message: "Access denied"
+        });
+
+    } catch (error) {
+        console.error("Get My Program Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to fetch program details"
+        });
+    }
+};
 
 // =====================================
 // EXPORT CONTROLLERS
@@ -467,5 +745,6 @@ module.exports = {
     getStudentById,
     updateStudent,
     deleteStudent,
-    sendStudentEmail
+    sendStudentEmail,
+    getMyProgram
 };
