@@ -1,6 +1,8 @@
 
 const StudentActivity = require("../models/StudentActivity");
 const Student = require("../models/Student");
+const User = require("../models/User");
+const Notification = require("../models/Notification");
 
 // =====================================
 // 1. STUDENT SUBMIT ACTIVITY
@@ -8,7 +10,6 @@ const Student = require("../models/Student");
 
 const submitActivity = async (req, res) => {
     try {
-        // Allow only students
         if (req.user.role !== "student") {
             return res.status(403).json({
                 success: false,
@@ -22,7 +23,6 @@ const submitActivity = async (req, res) => {
             githubLink
         } = req.body;
 
-        // Validate required fields
         if (!activityDate || !description) {
             return res.status(400).json({
                 success: false,
@@ -30,7 +30,6 @@ const submitActivity = async (req, res) => {
             });
         }
 
-        // Validate activity date
         const parsedDate = new Date(activityDate);
 
         if (Number.isNaN(parsedDate.getTime())) {
@@ -40,7 +39,6 @@ const submitActivity = async (req, res) => {
             });
         }
 
-        // Validate description
         if (
             typeof description !== "string" ||
             description.trim().length < 5 ||
@@ -52,7 +50,6 @@ const submitActivity = async (req, res) => {
             });
         }
 
-        // Find logged-in student's record
         const student = await Student.findOne({
             userId: req.user.id
         });
@@ -64,7 +61,6 @@ const submitActivity = async (req, res) => {
             });
         }
 
-        // Validate GitHub URL
         if (githubLink) {
             try {
                 const parsedUrl = new URL(githubLink);
@@ -85,14 +81,12 @@ const submitActivity = async (req, res) => {
             }
         }
 
-        // Get uploaded files
         const uploadedFiles = (req.files || []).map((file) => ({
             fileName: file.originalname,
             fileUrl: `/uploads/activities/${file.filename}`,
             fileType: file.mimetype
         }));
 
-        // Create activity
         const activity = await StudentActivity.create({
             studentId: student._id,
             activityDate: parsedDate,
@@ -100,6 +94,37 @@ const submitActivity = async (req, res) => {
             attachments: uploadedFiles,
             githubLink: githubLink || ""
         });
+
+        // Notify all Admins about the new activity
+        try {
+            const admins = await User.find({
+                role: "admin"
+            }).select("_id");
+
+            if (admins.length > 0) {
+                const studentName =
+                    `${student.firstName || ""} ${student.lastName || ""}`.trim()
+                    || "A student";
+
+                await Notification.insertMany(
+                    admins.map((admin) => ({
+                        recipient: admin._id,
+                        sender: req.user.id,
+                        title: "New Student Activity",
+                        message: `${studentName} submitted a new activity.`,
+                        type: "general",
+                        relatedId: activity._id
+                    }))
+                );
+
+                console.log("Admin activity notifications created");
+            }
+        } catch (notificationError) {
+            console.error(
+                "Activity Notification Error:",
+                notificationError.message
+            );
+        }
 
         return res.status(201).json({
             success: true,

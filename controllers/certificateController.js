@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const Certificate = require("../models/Certificate");
 const Student = require("../models/Student");
 const StudentAssignment = require("../models/StudentAssignment");
+const Notification = require("../models/Notification");
 const generateCertificatePDF = require("../utils/certificateGenerator");
 
 // Admin: Issue Certificate
@@ -31,7 +32,6 @@ const issueCertificate = async (req, res) => {
             });
         }
 
-        // Find Student Details
         const student = await Student.findById(studentId);
 
         if (!student) {
@@ -41,7 +41,6 @@ const issueCertificate = async (req, res) => {
             });
         }
 
-        // Automatically Get Domain Name
         const courseName = student.internshipDomain;
 
         if (!courseName) {
@@ -51,7 +50,6 @@ const issueCertificate = async (req, res) => {
             });
         }
 
-        // Check Approved Assignment
         const approvedAssignment = await StudentAssignment.findOne({
             studentId,
             status: "Approved"
@@ -64,7 +62,6 @@ const issueCertificate = async (req, res) => {
             });
         }
 
-        // Check Duplicate Certificate
         const existingCertificate = await Certificate.findOne({
             studentId,
             courseName
@@ -77,7 +74,6 @@ const issueCertificate = async (req, res) => {
             });
         }
 
-        // Validate Completion Date
         const parsedCompletionDate = new Date(completionDate);
 
         if (Number.isNaN(parsedCompletionDate.getTime())) {
@@ -87,12 +83,10 @@ const issueCertificate = async (req, res) => {
             });
         }
 
-        // Generate Certificate ID
         const certificateId =
             "TAIM-" +
             new mongoose.Types.ObjectId().toString().toUpperCase();
 
-        // Create Certificate
         const certificate = await Certificate.create({
             studentId,
             certificateId,
@@ -102,6 +96,29 @@ const issueCertificate = async (req, res) => {
             completionDate: parsedCompletionDate,
             issuedBy: req.user.id
         });
+
+        // Notify Student when certificate is issued
+        if (student.userId) {
+            try {
+                await Notification.create({
+                    recipient: student.userId,
+                    sender: req.user.id,
+                    title: "Certificate Issued",
+                    message: `Congratulations! Your ${courseName} certificate has been issued successfully.`,
+                    type: "certificate",
+                    relatedId: certificate._id
+                });
+
+                console.log("Student certificate notification created");
+            } catch (notificationError) {
+                console.error(
+                    "Certificate Notification Error:",
+                    notificationError.message
+                );
+            }
+        } else {
+            console.log("Student User ID not found. Notification skipped.");
+        }
 
         return res.status(201).json({
             success: true,

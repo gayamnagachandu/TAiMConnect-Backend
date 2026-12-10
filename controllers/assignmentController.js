@@ -1,7 +1,22 @@
 
 const StudentAssignment = require("../models/StudentAssignment");
 const Student = require("../models/Student");
+const User = require("../models/User");
+const Notification = require("../models/Notification");
 const mongoose = require("mongoose");
+
+// =====================================
+// HELPER: CREATE NOTIFICATION SAFELY
+// =====================================
+
+const createNotification = async (notificationData) => {
+    try {
+        await Notification.create(notificationData);
+    } catch (error) {
+        console.error("Notification Creation Error:", error.message);
+    }
+};
+
 
 // =====================================
 // 1. ADMIN CREATE ASSIGNMENT
@@ -63,6 +78,20 @@ const createAssignment = async (req, res) => {
             assignedBy: req.user.id,
             status: "Assigned"
         });
+
+        // Notify the assigned student
+        if (student.userId) {
+            await createNotification({
+                recipient: student.userId,
+                sender: req.user.id,
+                title: "New Assignment Assigned",
+                message: `Admin assigned you a new assignment: ${assignment.title}`,
+                type: "assignment",
+                relatedId: assignment._id
+            });
+        } else {
+            console.error("Student userId missing. Assignment notification not sent.");
+        }
 
         return res.status(201).json({
             success: true,
@@ -140,10 +169,8 @@ const submitAssignment = async (req, res) => {
         }
 
         const { assignmentId } = req.params;
-
         const { githubLink } = req.body;
 
-        // Support JSON file metadata or a file uploaded by Multer
         const uploadedFile = req.file
             ? {
                 fileName: req.file.originalname,
@@ -236,6 +263,36 @@ const submitAssignment = async (req, res) => {
         assignment.adminFeedback = "";
 
         await assignment.save();
+
+        // Notify all admins about student submission
+        try {
+            const admins = await User.find({
+                role: "admin"
+            }).select("_id");
+
+            const studentName = [
+                student.firstName,
+                student.lastName
+            ].filter(Boolean).join(" ") || "A student";
+
+            if (admins.length > 0) {
+                await Notification.insertMany(
+                    admins.map((admin) => ({
+                        recipient: admin._id,
+                        sender: req.user.id,
+                        title: "Assignment Submitted",
+                        message: `${studentName} submitted the assignment: ${assignment.title}`,
+                        type: "submission",
+                        relatedId: assignment._id
+                    }))
+                );
+            }
+        } catch (notificationError) {
+            console.error(
+                "Admin Submission Notification Error:",
+                notificationError.message
+            );
+        }
 
         return res.status(200).json({
             success: true,
@@ -347,6 +404,37 @@ const reviewAssignment = async (req, res) => {
         assignment.adminFeedback = adminFeedback || "";
 
         await assignment.save();
+
+        // Notify the student about review result
+        try {
+            const student = await Student.findById(
+                assignment.studentId
+            ).select("userId");
+
+            if (student?.userId) {
+                const isApproved = status === "Approved";
+
+                await createNotification({
+                    recipient: student.userId,
+                    sender: req.user.id,
+                    title: isApproved
+                        ? "Assignment Approved"
+                        : "Assignment Needs Changes",
+                    message: isApproved
+                        ? `Your assignment "${assignment.title}" has been approved.`
+                        : `Your assignment "${assignment.title}" was rejected. Feedback: ${adminFeedback || "Please review and resubmit."}`,
+                    type: "approval",
+                    relatedId: assignment._id
+                });
+            } else {
+                console.error("Student userId missing. Review notification not sent.");
+            }
+        } catch (notificationError) {
+            console.error(
+                "Student Review Notification Error:",
+                notificationError.message
+            );
+        }
 
         return res.status(200).json({
             success: true,

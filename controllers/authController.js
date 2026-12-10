@@ -1,5 +1,6 @@
 
 const User = require("../models/User");
+const Notification = require("../models/Notification");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const blacklistedTokens = require("../middleware/tokenBlacklist");
@@ -83,6 +84,37 @@ const registerUser = async (req, res) => {
             password: hashedPassword
         });
 
+        // Send Notification to All Admins
+        try {
+            const admins = await User.find({
+                role: "admin"
+            }).select("_id");
+
+            if (admins.length > 0) {
+                await Notification.insertMany(
+                    admins.map((admin) => ({
+                        recipient: admin._id,
+                        sender: newUser._id,
+                        title: "New Student Registration",
+                        message: `${newUser.name} has registered successfully.`,
+                        type: "registration",
+                        relatedId: newUser._id
+                    }))
+                );
+
+                console.log(
+                    "Admin registration notifications created"
+                );
+            }
+
+        } catch (notificationError) {
+            console.error(
+                "Admin Notification Error:",
+                notificationError.message
+            );
+        }
+
+        // Registration Success Response
         return res.status(201).json({
             success: true,
             message: "Registration successful",

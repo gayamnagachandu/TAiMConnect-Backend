@@ -2,6 +2,7 @@
 const mongoose = require("mongoose");
 const Student = require("../models/Student");
 const User = require("../models/User");
+const Notification = require("../models/Notification");
 const sendEmail = require("../utils/sendEmail");
 
 // =====================================
@@ -246,7 +247,6 @@ const addStudent = async (req, res) => {
 
         const studentData = getStudentData(req.body);
 
-        // Validate email
         if (
             typeof studentData.email !== "string" ||
             !studentData.email.trim()
@@ -257,14 +257,12 @@ const addStudent = async (req, res) => {
             });
         }
 
-        // Normalize email
         const studentEmail = studentData.email
             .trim()
             .toLowerCase();
 
         studentData.email = studentEmail;
 
-        // Find existing student login account
         const loginUser = await User.findOne({
             email: studentEmail,
             role: "student"
@@ -277,15 +275,12 @@ const addStudent = async (req, res) => {
             });
         }
 
-        // Check existing Student record
         const existingStudent = await Student.findOne({
             email: studentEmail
         });
 
-        // CASE 1: Existing Student record
         if (existingStudent) {
 
-            // Already linked to the same account
             if (
                 existingStudent.userId &&
                 existingStudent.userId.toString() ===
@@ -298,7 +293,6 @@ const addStudent = async (req, res) => {
                 });
             }
 
-            // Do not overwrite another account link
             if (existingStudent.userId) {
                 return res.status(409).json({
                     success: false,
@@ -306,7 +300,6 @@ const addStudent = async (req, res) => {
                 });
             }
 
-            // Validate account link
             const validation = await validateStudentUser(
                 loginUser._id,
                 existingStudent._id
@@ -319,10 +312,7 @@ const addStudent = async (req, res) => {
                 });
             }
 
-            // Link existing record without deleting data
             existingStudent.userId = loginUser._id;
-
-            // Assign admin who is linking this record
             existingStudent.createdBy = adminId;
 
             await existingStudent.save();
@@ -334,7 +324,6 @@ const addStudent = async (req, res) => {
             });
         }
 
-        // CASE 2: Create a new Student record
         const validation = await validateStudentUser(
             loginUser._id
         );
@@ -352,7 +341,6 @@ const addStudent = async (req, res) => {
             createdBy: adminId
         });
 
-        // Send welcome email
         let welcomeEmailSent = false;
 
         try {
@@ -469,6 +457,7 @@ const getStudentById = async (req, res) => {
 
 // =====================================
 // 4. UPDATE STUDENT (ADMIN ONLY)
+// WITH STUDENT NOTIFICATION
 // =====================================
 
 const updateStudent = async (req, res) => {
@@ -495,7 +484,6 @@ const updateStudent = async (req, res) => {
 
         const studentData = getStudentData(req.body);
 
-        // Normalize email if supplied
         if (studentData.email !== undefined) {
             if (
                 typeof studentData.email !== "string" ||
@@ -512,7 +500,6 @@ const updateStudent = async (req, res) => {
                 .toLowerCase();
         }
 
-        // Update User account link only when explicitly supplied
         if (req.body.userId !== undefined) {
 
             if (
@@ -546,6 +533,33 @@ const updateStudent = async (req, res) => {
                 runValidators: true
             }
         );
+
+        // Notify Student about profile update
+        if (
+            student.userId &&
+            Object.keys(studentData).length > 0
+        ) {
+            try {
+                await Notification.create({
+                    recipient: student.userId,
+                    sender: getAdminId(req),
+                    title: "Profile Updated",
+                    message: "Your profile details have been updated by the Admin.",
+                    type: "general",
+                    relatedId: student._id
+                });
+
+                console.log(
+                    "Student profile update notification created"
+                );
+
+            } catch (notificationError) {
+                console.error(
+                    "Profile Notification Error:",
+                    notificationError.message
+                );
+            }
+        }
 
         return res.status(200).json({
             success: true,
@@ -676,7 +690,6 @@ const sendStudentEmail = async (req, res) => {
 const getMyProgram = async (req, res) => {
     try {
 
-        // ADMIN LOGIN
         if (req.user?.role === "admin") {
 
             const students = await Student.find({})
@@ -690,7 +703,6 @@ const getMyProgram = async (req, res) => {
             });
         }
 
-        // STUDENT LOGIN
         if (req.user?.role === "student") {
 
             const userId = req.user.id || req.user._id;
