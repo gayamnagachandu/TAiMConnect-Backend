@@ -44,6 +44,7 @@ const app = express();
 // Allowed Frontend URLs
 const allowedOrigins = [
     "http://localhost:5173",
+    "https://taimconnect.valavalathrimurthulu.workers.dev",
     process.env.FRONTEND_URL
 ].filter(Boolean);
 
