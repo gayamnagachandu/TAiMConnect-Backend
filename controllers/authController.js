@@ -1,68 +1,313 @@
 
 const User = require("../models/User");
+const Student = require("../models/Student");
 const Notification = require("../models/Notification");
+
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+
+const sendEmail = require("../utils/sendEmail");
+const generateRegistrationLetter = require("../utils/registrationLetterGenerator");
 const blacklistedTokens = require("../middleware/tokenBlacklist");
 
-// Email Validation
+// ========================================
+// EMAIL VALIDATION
+// ========================================
+
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 
-// =====================================
-// REGISTER API
-// =====================================
+// ========================================
+// STUDENT REGISTRATION
+// ========================================
 
 const registerUser = async (req, res) => {
-    try {
-        const { name, email, password } = req.body;
+    let createdUser = null;
 
-        const cleanName =
-            typeof name === "string" ? name.trim() : "";
+    try {
+        const {
+            name,
+            email,
+            password,
+            firstName,
+            lastName,
+            gender,
+            dateOfBirth,
+            phoneNumber,
+            location,
+            addressDetails,
+            candidateType,
+            collegeName,
+            degree,
+            yearOfStudy,
+            branch,
+            passoutYear,
+            classOrSection,
+            currentStudyStatus,
+            educationDescription,
+            cvDetails,
+            scoreType,
+            score,
+            internshipDuration,
+            internshipDomain,
+            batchName,
+            experienceType,
+            experienceYears,
+            employmentSector,
+            presentSkills,
+            jobDescription,
+            careerGoalDescription
+        } = req.body;
+
+        // ========================================
+        // CLEAN INPUTS
+        // ========================================
 
         const cleanEmail =
             typeof email === "string"
                 ? email.trim().toLowerCase()
                 : "";
 
-        // Required Fields Validation
+        const cleanFirstName =
+            typeof firstName === "string"
+                ? firstName.trim()
+                : "";
+
+        const cleanLastName =
+            typeof lastName === "string"
+                ? lastName.trim()
+                : "";
+
+        const cleanPhone =
+            typeof phoneNumber === "string"
+                ? phoneNumber.trim()
+                : "";
+
+        const cleanLocation =
+            typeof location === "string"
+                ? location.trim()
+                : "";
+
+        const cleanName =
+            `${cleanFirstName} ${cleanLastName}`.trim() ||
+            (typeof name === "string" ? name.trim() : "");
+
+        // ========================================
+        // REQUIRED FIELD VALIDATION
+        // ========================================
+
         if (
-            !cleanName ||
+            !cleanFirstName ||
+            !cleanLastName ||
             !cleanEmail ||
-            typeof password !== "string" ||
-            !password
+            !password ||
+            !gender ||
+            !dateOfBirth ||
+            !cleanPhone ||
+            !cleanLocation ||
+            !candidateType ||
+            !experienceType ||
+            !internshipDuration ||
+            !internshipDomain
         ) {
             return res.status(400).json({
                 success: false,
-                message: "All fields are required"
+                message: "Please fill all required registration fields"
             });
         }
 
-        // Name Validation
+        // ========================================
+        // NAME VALIDATION
+        // ========================================
+
         if (cleanName.length < 3) {
             return res.status(400).json({
                 success: false,
-                message: "Name must contain at least 3 characters"
+                message: "Please enter a valid full name"
             });
         }
 
-        // Email Validation
+        // ========================================
+        // EMAIL VALIDATION
+        // ========================================
+
         if (!emailRegex.test(cleanEmail)) {
             return res.status(400).json({
                 success: false,
-                message: "Please enter a valid email"
+                message: "Please enter a valid email address"
             });
         }
 
-        // Password Validation
-        if (password.length < 6) {
+        // ========================================
+        // PHONE VALIDATION
+        // ========================================
+
+        if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+            return res.status(400).json({
+                success: false,
+                message: "Please enter a valid 10-digit Indian mobile number"
+            });
+        }
+
+        // ========================================
+        // PASSWORD VALIDATION
+        // ========================================
+
+        if (
+            typeof password !== "string" ||
+            password.length < 6
+        ) {
             return res.status(400).json({
                 success: false,
                 message: "Password must contain at least 6 characters"
             });
         }
 
-        // Check Existing User
+        // ========================================
+        // DATE VALIDATION
+        // ========================================
+
+        const dob = new Date(dateOfBirth);
+
+        if (Number.isNaN(dob.getTime()) || dob >= new Date()) {
+            return res.status(400).json({
+                success: false,
+                message: "Please enter a valid date of birth"
+            });
+        }
+
+        // ========================================
+        // ADDRESS VALIDATION
+        // ========================================
+
+        const cleanAddressDetails = {
+            address:
+                typeof addressDetails?.address === "string"
+                    ? addressDetails.address.trim()
+                    : "",
+
+            city:
+                typeof addressDetails?.city === "string"
+                    ? addressDetails.city.trim()
+                    : "",
+
+            state:
+                typeof addressDetails?.state === "string"
+                    ? addressDetails.state.trim()
+                    : "",
+
+            pincode:
+                typeof addressDetails?.pincode === "string"
+                    ? addressDetails.pincode.trim()
+                    : ""
+        };
+
+        if (
+            cleanAddressDetails.pincode &&
+            !/^\d{6}$/.test(cleanAddressDetails.pincode)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Please enter a valid 6-digit pincode"
+            });
+        }
+
+        // ========================================
+        // EDUCATION VALIDATION
+        // ========================================
+
+        const allowedStudyStatuses = [
+            "Currently Studying",
+            "Graduated",
+            "Completed",
+            "Working",
+            "Other",
+            ""
+        ];
+
+        const cleanStudyStatus =
+            typeof currentStudyStatus === "string"
+                ? currentStudyStatus.trim()
+                : "";
+
+        if (!allowedStudyStatuses.includes(cleanStudyStatus)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid current study status"
+            });
+        }
+
+        const cleanPassoutYear =
+            passoutYear !== undefined && passoutYear !== ""
+                ? Number(passoutYear)
+                : undefined;
+
+        if (
+            cleanPassoutYear !== undefined &&
+            (
+                !Number.isInteger(cleanPassoutYear) ||
+                cleanPassoutYear < 1900 ||
+                cleanPassoutYear > 2200
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Please enter a valid pass-out year"
+            });
+        }
+
+        // ========================================
+        // CV DETAILS
+        // ========================================
+
+        const cleanCVDetails = {
+            fileName:
+                typeof cvDetails?.fileName === "string"
+                    ? cvDetails.fileName.trim()
+                    : "",
+
+            fileUrl:
+                typeof cvDetails?.fileUrl === "string"
+                    ? cvDetails.fileUrl.trim()
+                    : "",
+
+            uploadedAt: cvDetails?.uploadedAt || null
+        };
+
+        // ========================================
+        // INTERNSHIP DOMAIN VALIDATION
+        // ========================================
+
+        const domainAliases = {
+            MERN: "Full Stack MERN",
+            MEAN: "Full Stack MEAN",
+            Python: "Full Stack Python",
+            Java: "Full Stack Java",
+            "React JS": "React JS Development"
+        };
+
+        const cleanInternshipDomain =
+            domainAliases[internshipDomain] || internshipDomain;
+
+        const allowedDomains = [
+            "React JS Development",
+            "Full Stack Python",
+            "Full Stack Java",
+            "Full Stack MERN",
+            "Full Stack MEAN"
+        ];
+
+        if (!allowedDomains.includes(cleanInternshipDomain)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid internship domain"
+            });
+        }
+
+        // ========================================
+        // DUPLICATE EMAIL CHECK
+        // ========================================
+
         const existingUser = await User.findOne({
             email: cleanEmail
         });
@@ -74,60 +319,302 @@ const registerUser = async (req, res) => {
             });
         }
 
-        // Hash Password
-        const hashedPassword = await bcrypt.hash(password, 10);
-
-        // Create User
-        const newUser = await User.create({
-            name: cleanName,
-            email: cleanEmail,
-            password: hashedPassword
+        const existingStudent = await Student.findOne({
+            email: cleanEmail
         });
 
-        // Send Notification to All Admins
-        try {
-            const admins = await User.find({
-                role: "admin"
-            }).select("_id");
+        if (existingStudent) {
+            return res.status(409).json({
+                success: false,
+                message: "Student registration already exists for this email"
+            });
+        }
 
-            if (admins.length > 0) {
+        // ========================================
+        // PASSWORD HASHING
+        // ========================================
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+
+        // ========================================
+        // CREATE USER
+        // ========================================
+
+        createdUser = await User.create({
+            name: cleanName,
+            email: cleanEmail,
+            password: hashedPassword,
+            phone: cleanPhone,
+            address: cleanLocation,
+            role: "student",
+            registrationStatus: "Pending"
+        });
+
+        // ========================================
+        // CREATE STUDENT
+        // ========================================
+
+        const student = await Student.create({
+            firstName: cleanFirstName,
+            lastName: cleanLastName,
+            gender,
+            dateOfBirth: dob,
+
+            phoneNumber: cleanPhone,
+            email: cleanEmail,
+            location: cleanLocation,
+
+            addressDetails: cleanAddressDetails,
+
+            candidateType,
+
+            // Education
+            collegeName: collegeName || "",
+            degree: degree || "",
+            yearOfStudy: yearOfStudy || "",
+            branch: branch || "",
+            passoutYear: cleanPassoutYear,
+            classOrSection: classOrSection || "",
+            currentStudyStatus: cleanStudyStatus,
+            educationDescription: educationDescription || "",
+
+            // CV metadata
+            cvDetails: cleanCVDetails,
+
+            // Academic details
+            scoreType: scoreType || undefined,
+
+            score:
+                score !== undefined && score !== ""
+                    ? Number(score)
+                    : undefined,
+
+            // Internship
+            internshipDuration,
+            internshipDomain: cleanInternshipDomain,
+            batchName: batchName || "",
+            internshipStatus: "Upcoming",
+
+            // Experience
+            experienceType,
+
+            experienceYears:
+                experienceYears !== undefined && experienceYears !== ""
+                    ? Number(experienceYears)
+                    : 0,
+
+            employmentSector: employmentSector || undefined,
+
+            presentSkills: Array.isArray(presentSkills)
+                ? presentSkills
+                : [],
+
+            jobDescription: jobDescription || "",
+            careerGoalDescription: careerGoalDescription || "",
+
+            userId: createdUser._id,
+
+            registrationStatus: "Pending",
+            emailVerified: false,
+            mobileVerified: false,
+
+            createdBy: null,
+            organizationName: "TAiM The AI Mentors"
+        });
+
+        // ========================================
+        // GET ADMIN ACCOUNTS
+        // ========================================
+
+        const admins = await User.find({
+            role: "admin"
+        }).select("_id email name");
+
+        // ========================================
+        // ADMIN NOTIFICATIONS
+        // ========================================
+
+        if (admins.length > 0) {
+            try {
                 await Notification.insertMany(
                     admins.map((admin) => ({
                         recipient: admin._id,
-                        sender: newUser._id,
+                        sender: createdUser._id,
                         title: "New Student Registration",
-                        message: `${newUser.name} has registered successfully.`,
+                        message:
+                            `${cleanName} submitted a new internship registration. ` +
+                            "Please review the application.",
                         type: "registration",
-                        relatedId: newUser._id
+                        relatedId: student._id
                     }))
                 );
-
-                console.log(
-                    "Admin registration notifications created"
+            } catch (notificationError) {
+                console.error(
+                    "Admin notification error:",
+                    notificationError.message
                 );
             }
+        }
 
-        } catch (notificationError) {
+        // ========================================
+        // REGISTRATION PDF + STUDENT EMAIL
+        // ========================================
+
+        try {
+            const registrationPDF =
+                await generateRegistrationLetter(student);
+
+            await sendEmail(
+                cleanEmail,
+                "TAiM The AI Mentors - Registration Confirmation",
+
+                `Dear ${cleanName},
+
+Your internship registration has been received successfully.
+
+Internship Domain: ${cleanInternshipDomain}
+Duration: ${internshipDuration}
+Status: Pending Admin Approval.
+
+Please find your Registration Confirmation Letter attached.
+
+Regards,
+TAiM The AI Mentors`,
+
+                `<div style="font-family:Arial,sans-serif;line-height:1.6">
+                    <h2>Registration Confirmation</h2>
+                    <p>Dear ${cleanName},</p>
+                    <p>Your internship registration has been received successfully.</p>
+                    <p><strong>Internship Domain:</strong> ${cleanInternshipDomain}</p>
+                    <p><strong>Duration:</strong> ${internshipDuration}</p>
+                    <p><strong>Status:</strong> Pending Admin Approval</p>
+                    <p>Your Registration Confirmation Letter is attached.</p>
+                    <p>Regards,<br/>
+                    <strong>TAiM The AI Mentors</strong></p>
+                </div>`,
+
+                [
+                    {
+                        filename: "TAiM-Registration-Confirmation.pdf",
+                        content: registrationPDF,
+                        contentType: "application/pdf"
+                    }
+                ]
+            );
+
+            console.log(
+                "Registration confirmation PDF email sent:",
+                cleanEmail
+            );
+
+        } catch (emailError) {
             console.error(
-                "Admin Notification Error:",
-                notificationError.message
+                "Registration PDF/email error:",
+                emailError.message
             );
         }
 
-        // Registration Success Response
+        // ========================================
+        // ADMIN EMAIL NOTIFICATIONS
+        // ========================================
+
+        for (const admin of admins) {
+            if (!admin.email) continue;
+
+            try {
+                await sendEmail(
+                    admin.email,
+                    "New Internship Registration - TAiM The AI Mentors",
+
+                    `A new student has registered.
+
+Name: ${cleanName}
+Email: ${cleanEmail}
+Phone: ${cleanPhone}
+Internship: ${cleanInternshipDomain}
+Duration: ${internshipDuration}
+
+Please log in to TAiM Connect and review the application.`,
+
+                    `<div style="font-family:Arial,sans-serif;line-height:1.6">
+                        <h2>New Internship Registration</h2>
+                        <p>A new student has submitted an application.</p>
+                        <p><strong>Name:</strong> ${cleanName}</p>
+                        <p><strong>Email:</strong> ${cleanEmail}</p>
+                        <p><strong>Phone:</strong> ${cleanPhone}</p>
+                        <p><strong>Internship:</strong> ${cleanInternshipDomain}</p>
+                        <p><strong>Duration:</strong> ${internshipDuration}</p>
+                        <p>Please log in to TAiM Connect to review the application.</p>
+                        <strong>TAiM The AI Mentors</strong>
+                    </div>`
+                );
+
+            } catch (emailError) {
+                console.error(
+                    `Admin email failed for ${admin.email}:`,
+                    emailError.message
+                );
+            }
+        }
+
+        // ========================================
+        // REGISTRATION SUCCESS RESPONSE
+        // ========================================
+
         return res.status(201).json({
             success: true,
-            message: "Registration successful",
+            message:
+                "Registration submitted successfully. Please wait for admin approval.",
+
             user: {
-                id: newUser._id,
-                name: newUser.name,
-                email: newUser.email,
-                role: newUser.role
+                id: createdUser._id,
+                name: createdUser.name,
+                email: createdUser.email,
+                role: createdUser.role,
+                registrationStatus: createdUser.registrationStatus
+            },
+
+            student: {
+                id: student._id,
+                firstName: student.firstName,
+                lastName: student.lastName,
+                email: student.email,
+                addressDetails: student.addressDetails,
+                degree: student.degree,
+                classOrSection: student.classOrSection,
+                currentStudyStatus: student.currentStudyStatus,
+                educationDescription: student.educationDescription,
+                cvDetails: student.cvDetails,
+                internshipDomain: student.internshipDomain,
+                internshipDuration: student.internshipDuration,
+                registrationStatus: student.registrationStatus
             }
         });
 
     } catch (error) {
         console.error("Registration Error:", error);
+
+        // ========================================
+        // CLEANUP INCOMPLETE REGISTRATION
+        // ========================================
+
+        if (createdUser) {
+            try {
+                await Student.deleteOne({
+                    userId: createdUser._id
+                });
+
+                await User.deleteOne({
+                    _id: createdUser._id
+                });
+
+            } catch (cleanupError) {
+                console.error(
+                    "Registration cleanup error:",
+                    cleanupError.message
+                );
+            }
+        }
 
         if (error.code === 11000) {
             return res.status(409).json({
@@ -138,29 +625,24 @@ const registerUser = async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: "Internal server error"
+            message: "Registration failed. Please try again."
         });
     }
 };
 
 
-// =====================================
-// LOGIN API
-// =====================================
+// ========================================
+// USER LOGIN
+// ========================================
 
 const loginUser = async (req, res) => {
     try {
         const { email, password } = req.body;
 
-        const cleanEmail =
-            typeof email === "string"
-                ? email.trim().toLowerCase()
-                : "";
-
-        // Required Fields Validation
         if (
-            !cleanEmail ||
+            typeof email !== "string" ||
             typeof password !== "string" ||
+            !email.trim() ||
             !password
         ) {
             return res.status(400).json({
@@ -169,15 +651,8 @@ const loginUser = async (req, res) => {
             });
         }
 
-        // Email Validation
-        if (!emailRegex.test(cleanEmail)) {
-            return res.status(400).json({
-                success: false,
-                message: "Please enter a valid email"
-            });
-        }
+        const cleanEmail = email.trim().toLowerCase();
 
-        // Find User
         const user = await User.findOne({
             email: cleanEmail
         }).select("+password");
@@ -189,32 +664,53 @@ const loginUser = async (req, res) => {
             });
         }
 
-        // Compare Password
-        const isMatch = await bcrypt.compare(
+        const passwordMatch = await bcrypt.compare(
             password,
             user.password
         );
 
-        if (!isMatch) {
+        if (!passwordMatch) {
             return res.status(401).json({
                 success: false,
                 message: "Invalid email or password"
             });
         }
 
-        // Check JWT Secret
-        if (!process.env.JWT_SECRET) {
-            throw new Error("JWT_SECRET is missing");
+        // ========================================
+        // REGISTRATION STATUS CHECK
+        // ========================================
+
+        const status = user.registrationStatus || "Approved";
+
+        if (status === "Pending") {
+            return res.status(403).json({
+                success: false,
+                status: "Pending",
+                message: "Your registration is awaiting admin approval."
+            });
         }
 
-        // Get User Role
-        const userRole = user.role || "student";
+        if (status === "Rejected") {
+            return res.status(403).json({
+                success: false,
+                status: "Rejected",
+                message:
+                    "Your registration has been rejected. Please contact the administrator."
+            });
+        }
 
-        // Generate JWT Token
+        // ========================================
+        // JWT TOKEN
+        // ========================================
+
+        if (!process.env.JWT_SECRET) {
+            throw new Error("JWT_SECRET is not configured");
+        }
+
         const token = jwt.sign(
             {
-                id: user._id.toString(),
-                role: userRole
+                id: user._id,
+                role: user.role
             },
             process.env.JWT_SECRET,
             {
@@ -222,16 +718,17 @@ const loginUser = async (req, res) => {
             }
         );
 
-        // Login Success Response
         return res.status(200).json({
             success: true,
             message: "Login successful",
             token,
+
             user: {
                 id: user._id,
                 name: user.name,
                 email: user.email,
-                role: userRole
+                role: user.role,
+                registrationStatus: status
             }
         });
 
@@ -240,42 +737,49 @@ const loginUser = async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: "Internal server error"
+            message: "Login failed. Please try again."
         });
     }
 };
 
 
-// =====================================
-// LOGOUT API
-// =====================================
+// ========================================
+// USER LOGOUT
+// ========================================
 
-const logoutUser = (req, res) => {
+const logoutUser = async (req, res) => {
     try {
         const authHeader = req.headers.authorization;
 
         if (!authHeader || !authHeader.startsWith("Bearer ")) {
             return res.status(401).json({
                 success: false,
-                message: "Access denied. No token provided"
+                message: "Authentication token is required"
             });
         }
 
-        const token = authHeader.slice(7).trim();
+        const token = authHeader.split(" ")[1];
 
         if (!token) {
             return res.status(401).json({
                 success: false,
-                message: "Invalid token format"
+                message: "Invalid authentication token"
             });
         }
 
-        // Add Token to Blacklist
+        // Verify the blacklist module supports Set.add()
+        if (!blacklistedTokens ||
+            typeof blacklistedTokens.add !== "function") {
+            throw new Error(
+                "Token blacklist module does not support add()"
+            );
+        }
+
         blacklistedTokens.add(token);
 
         return res.status(200).json({
             success: true,
-            message: "Logout successful"
+            message: "Logged out successfully"
         });
 
     } catch (error) {
@@ -283,15 +787,15 @@ const logoutUser = (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: "Internal server error"
+            message: "Logout failed"
         });
     }
 };
 
 
-// =====================================
-// EXPORT FUNCTIONS
-// =====================================
+// ========================================
+// EXPORT AUTH CONTROLLERS
+// ========================================
 
 module.exports = {
     registerUser,
