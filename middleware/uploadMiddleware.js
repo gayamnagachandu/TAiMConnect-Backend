@@ -3,14 +3,13 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 
-// Upload folder
-const uploadPath = path.join(__dirname, "../uploads/activities");
+// Separate internship document upload folder
+const uploadPath = path.join(__dirname, "../uploads/internship-documents");
 
 if (!fs.existsSync(uploadPath)) {
     fs.mkdirSync(uploadPath, { recursive: true });
 }
 
-// File storage configuration
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
         cb(null, uploadPath);
@@ -27,30 +26,28 @@ const storage = multer.diskStorage({
     }
 });
 
-// Allowed file types
-const fileFilter = (req, file, cb) => {
-    const allowedTypes = [
-        ".pdf",
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".doc",
-        ".docx"
-    ];
+const allowedTypes = [
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".doc",
+    ".docx"
+];
 
+const fileFilter = (req, file, cb) => {
     const extension = path.extname(file.originalname).toLowerCase();
 
-    if (allowedTypes.includes(extension)) {
-        return cb(null, true);
+    if (!allowedTypes.includes(extension)) {
+        return cb(
+            new Error("Only PDF, JPG, PNG, DOC and DOCX files are allowed")
+        );
     }
 
-    return cb(
-        new Error("Only PDF, JPG, PNG, DOC and DOCX files are allowed")
-    );
+    cb(null, true);
 };
 
-// Multer configuration
-const upload = multer({
+const internshipUpload = multer({
     storage,
     fileFilter,
     limits: {
@@ -59,4 +56,4 @@ const upload = multer({
     }
 });
 
-module.exports = upload;
+module.exports = internshipUpload;

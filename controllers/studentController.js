@@ -1,13 +1,23 @@
-
 const mongoose = require("mongoose");
+const crypto = require("crypto");
+const path = require("path");
+const fs = require("fs/promises");
+
 const Student = require("../models/Student");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
+
 const sendEmail = require("../utils/sendEmail");
+
+const generateOfferLetterPDF = require("../utils/offerLetterGenerator");
+const generateCompletionLetterPDF = require("../utils/completionLetterGenerator");
+
+const ORGANIZATION = "TAiM The AI Mentors";
 
 // =====================================
 // ALLOWED STUDENT FIELDS
 // =====================================
+
 
 const studentFields = [
     "firstName",
@@ -17,31 +27,49 @@ const studentFields = [
     "phoneNumber",
     "email",
     "location",
+
+    // Address Details
+    "addressDetails",
+
+    // Candidate Details
     "candidateType",
+
+    // Education Details
     "collegeName",
+    "degree",
     "yearOfStudy",
     "branch",
     "passoutYear",
+    "classOrSection",
+    "currentStudyStatus",
+    "educationDescription",
     "scoreType",
     "score",
+
+    // Internship Details
     "internshipDuration",
     "internshipDomain",
     "joiningDate",
+    "internshipEndDate",
     "batchName",
     "internshipStatus",
+
+    // Skills & Experience
     "presentSkills",
     "experienceType",
     "experienceYears",
     "employmentSector",
     "jobDescription",
-    "careerGoalDescription"
-];
+    "careerGoalDescription",
 
+    // CV Details
+    "cvDetails"
+];
 // =====================================
 // COMMON HELPERS
 // =====================================
 
-const getStudentData = (body) => {
+const getStudentData = (body = {}) => {
     const data = {};
 
     studentFields.forEach((field) => {
@@ -50,16 +78,37 @@ const getStudentData = (body) => {
         }
     });
 
+    // Address Details Validation
+    if (
+        data.addressDetails !== undefined &&
+        (
+            !data.addressDetails ||
+            typeof data.addressDetails !== "object" ||
+            Array.isArray(data.addressDetails)
+        )
+    ) {
+        delete data.addressDetails;
+    }
+
+    // CV Details Validation
+    if (
+        data.cvDetails !== undefined &&
+        (
+            !data.cvDetails ||
+            typeof data.cvDetails !== "object" ||
+            Array.isArray(data.cvDetails)
+        )
+    ) {
+        delete data.cvDetails;
+    }
+
     return data;
 };
+const getAdminId = (req) => req.user?.id || req.user?._id;
 
-const getAdminId = (req) => {
-    return req.user?.id || req.user?._id;
-};
+const getUserId = (req) => req.user?.id || req.user?._id;
 
-const isValidId = (id) => {
-    return mongoose.Types.ObjectId.isValid(id);
-};
+const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
 const isAdmin = (req, res) => {
     if (req.user?.role !== "admin") {
@@ -74,19 +123,131 @@ const isAdmin = (req, res) => {
     return true;
 };
 
-// =====================================
-// VALIDATE STUDENT LOGIN ACCOUNT
-// =====================================
-
-const validateStudentUser = async (
-    userId,
-    currentStudentId = null
-) => {
-    if (!userId) {
-        return {
-            valid: true,
-            user: null
+const escapeHtml = (value) => {
+    return String(value ?? "").replace(/[&<>"']/g, (char) => {
+        const entities = {
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;"
         };
+
+        return entities[char];
+    });
+};
+
+const getStudentName = (student) => {
+    return `${student.firstName || ""} ${student.lastName || ""}`.trim()
+        || "Student";
+};
+
+// PASTE YOUR CODE BELOW
+
+const formatDateForEmail = (date) => {
+    if (!date) return "Not specified";
+
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+        return "Not specified";
+    }
+
+    return parsedDate.toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "long",
+        year: "numeric"
+    });
+};
+
+
+const createLetterNumber = (prefix) => {
+    return `${prefix}-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+};
+
+const addHistory = (student, historyField, entry) => {
+    if (Array.isArray(student[historyField])) {
+        student[historyField].push({
+            ...entry,
+            performedAt: new Date()
+        });
+    }
+};
+
+const createNotification = async ({
+    recipient,
+    sender = null,
+    title,
+    message,
+    type = "general",
+    relatedId = null
+}) => {
+    if (!recipient) return null;
+
+    return Notification.create({
+        recipient,
+        sender,
+        title,
+        message,
+        type,
+        relatedId
+    });
+};
+
+const sendStudentNotification = async (
+    student,
+    title,
+    message,
+    type = "general",
+    sender = null
+) => {
+    if (!student.userId) return;
+
+    try {
+        await createNotification({
+            recipient: student.userId,
+            sender,
+            title,
+            message,
+            type,
+            relatedId: student._id
+        });
+    } catch (error) {
+        console.error("Student Notification Error:", error.message);
+    }
+};
+
+const sendAdminNotification = async (
+    student,
+    title,
+    message,
+    type = "general"
+) => {
+    try {
+        const admins = await User.find({
+            role: "admin"
+        }).select("_id");
+
+        if (!admins.length) return;
+
+        await Notification.insertMany(
+            admins.map((admin) => ({
+                recipient: admin._id,
+                sender: student.userId || null,
+                title,
+                message,
+                type,
+                relatedId: student._id
+            }))
+        );
+    } catch (error) {
+        console.error("Admin Notification Error:", error.message);
+    }
+};
+
+const validateStudentUser = async (userId, currentStudentId = null) => {
+    if (!userId) {
+        return { valid: true, user: null };
     }
 
     if (!isValidId(userId)) {
@@ -119,117 +280,54 @@ const validateStudentUser = async (
         };
     }
 
-    return {
-        valid: true,
-        user
-    };
+    return { valid: true, user };
 };
 
 // =====================================
-// HTML ESCAPE HELPER
-// =====================================
-
-const escapeHtml = (value) => {
-    return String(value).replace(/[&<>"']/g, (char) => {
-        const entities = {
-            "&": "&amp;",
-            "<": "&lt;",
-            ">": "&gt;",
-            '"': "&quot;",
-            "'": "&#39;"
-        };
-
-        return entities[char];
-    });
-};
-
-// =====================================
-// SEND WELCOME EMAIL
+// EMAIL HELPERS
 // =====================================
 
 const sendWelcomeEmail = async (student) => {
-    const studentName =
-        `${student.firstName || ""} ${student.lastName || ""}`.trim()
-        || "Student";
+    const studentName = getStudentName(student);
 
-    const courseName =
-        student.internshipDomain || "Your Selected Course";
-
-    const duration =
-        student.internshipDuration || "As per your program";
-
-    const joiningDate = student.joiningDate
-        ? new Date(student.joiningDate).toLocaleDateString("en-IN")
-        : "To be announced";
-
-    const subject =
-        `Welcome to TAiM AI Mentors, ${studentName}!`;
+    const subject = `Welcome to ${ORGANIZATION}, ${studentName}`;
 
     const text = `
 Dear ${studentName},
 
-Welcome to TAiM AI Mentors!
+Welcome to ${ORGANIZATION}.
 
-Your registration for the ${courseName} course has been successfully completed.
+Your student account has been created successfully.
 
-Internship Domain: ${courseName}
-Joining Date: ${joiningDate}
-Internship Duration: ${duration}
+Internship Domain: ${student.internshipDomain || "To be confirmed"}
+Internship Duration: ${student.internshipDuration || "To be confirmed"}
 
-We are happy to have you with us. Best wishes for your learning journey!
+We look forward to supporting your learning journey.
 
-Thank you,
-TAiM AI Mentors Team
-    `;
+Regards,
+${ORGANIZATION}
+`;
 
     const html = `
-        <h2>Welcome, ${escapeHtml(studentName)}!</h2>
-
-        <p>Welcome to TAiM AI Mentors!</p>
-
-        <p>
-            Your registration for the
-            <b>${escapeHtml(courseName)}</b>
-            course has been successfully completed.
-        </p>
-
-        <p>
-            <b>Internship Domain:</b>
-            ${escapeHtml(courseName)}
-        </p>
-
-        <p>
-            <b>Joining Date:</b>
-            ${escapeHtml(joiningDate)}
-        </p>
-
-        <p>
-            <b>Internship Duration:</b>
-            ${escapeHtml(duration)}
-        </p>
-
-        <p>
-            We are happy to have you with us.
-            Best wishes for your learning journey!
-        </p>
-
-        <p>
-            Thank you,<br>
-            <b>TAiM AI Mentors Team</b>
-        </p>
+        <div style="font-family:Arial,sans-serif;line-height:1.7">
+            <h2>Welcome, ${escapeHtml(studentName)}!</h2>
+            <p>Welcome to <strong>${ORGANIZATION}</strong>.</p>
+            <p>Your student account has been created successfully.</p>
+            <p><strong>Internship Domain:</strong>
+                ${escapeHtml(student.internshipDomain || "To be confirmed")}
+            </p>
+            <p><strong>Duration:</strong>
+                ${escapeHtml(student.internshipDuration || "To be confirmed")}
+            </p>
+            <p>Regards,<br/><strong>${ORGANIZATION}</strong></p>
+        </div>
     `;
 
-    return await sendEmail(
-        student.email,
-        subject,
-        text,
-        html
-    );
+    return sendEmail(student.email, subject, text, html);
 };
 
 // =====================================
-// 1. ADD STUDENT (ADMIN ONLY)
-// AUTOMATIC USER ACCOUNT LINKING
+// 1. ADD STUDENT
 // =====================================
 
 const addStudent = async (req, res) => {
@@ -257,38 +355,32 @@ const addStudent = async (req, res) => {
             });
         }
 
-        const studentEmail = studentData.email
-            .trim()
-            .toLowerCase();
-
-        studentData.email = studentEmail;
+        studentData.email = studentData.email.trim().toLowerCase();
 
         const loginUser = await User.findOne({
-            email: studentEmail,
+            email: studentData.email,
             role: "student"
         });
 
         if (!loginUser) {
             return res.status(404).json({
                 success: false,
-                message: "Student login account not found. Please ask the student to register first."
+                message: "Student login account not found. Ask the student to register first."
             });
         }
 
         const existingStudent = await Student.findOne({
-            email: studentEmail
+            email: studentData.email
         });
 
         if (existingStudent) {
-
             if (
                 existingStudent.userId &&
-                existingStudent.userId.toString() ===
-                loginUser._id.toString()
+                existingStudent.userId.toString() === loginUser._id.toString()
             ) {
                 return res.status(200).json({
                     success: true,
-                    message: "Student record is already linked to this login account",
+                    message: "Student record is already linked",
                     student: existingStudent
                 });
             }
@@ -296,7 +388,7 @@ const addStudent = async (req, res) => {
             if (existingStudent.userId) {
                 return res.status(409).json({
                     success: false,
-                    message: "This student record is already linked to another account"
+                    message: "Student record is linked to another account"
                 });
             }
 
@@ -324,9 +416,7 @@ const addStudent = async (req, res) => {
             });
         }
 
-        const validation = await validateStudentUser(
-            loginUser._id
-        );
+        const validation = await validateStudentUser(loginUser._id);
 
         if (!validation.valid) {
             return res.status(409).json({
@@ -338,57 +428,43 @@ const addStudent = async (req, res) => {
         const student = await Student.create({
             ...studentData,
             userId: loginUser._id,
-            createdBy: adminId
+            createdBy: adminId,
+            registrationStatus: loginUser.registrationStatus || "Approved",
+            organizationName: ORGANIZATION
         });
 
         let welcomeEmailSent = false;
 
-        try {
-            await sendWelcomeEmail(student);
-            welcomeEmailSent = true;
-        } catch (emailError) {
-            console.error(
-                "Welcome Email Error:",
-                emailError.message
-            );
+        if ((loginUser.registrationStatus || "Approved") === "Approved") {
+            try {
+                await sendWelcomeEmail(student);
+                welcomeEmailSent = true;
+            } catch (error) {
+                console.error("Welcome Email Error:", error.message);
+            }
         }
 
         return res.status(201).json({
             success: true,
             message: "Student added and login account linked successfully",
             welcomeEmailSent,
-            emailMessage: welcomeEmailSent
-                ? "Welcome email sent successfully"
-                : "Student added, but welcome email could not be sent",
             student
         });
 
     } catch (error) {
         console.error("Add Student Error:", error);
 
-        if (error.code === 11000) {
-            return res.status(409).json({
-                success: false,
-                message: "Student email already exists"
-            });
-        }
-
-        if (error.name === "ValidationError") {
-            return res.status(400).json({
-                success: false,
-                message: error.message
-            });
-        }
-
-        return res.status(500).json({
+        return res.status(error.code === 11000 ? 409 : 500).json({
             success: false,
-            message: "Unable to add student"
+            message: error.code === 11000
+                ? "Student email already exists"
+                : error.message || "Unable to add student"
         });
     }
 };
 
 // =====================================
-// 2. GET ALL STUDENTS (ADMIN ONLY)
+// 2. GET ALL STUDENTS
 // =====================================
 
 const getAllStudents = async (req, res) => {
@@ -396,6 +472,10 @@ const getAllStudents = async (req, res) => {
         if (!isAdmin(req, res)) return;
 
         const students = await Student.find({})
+            .populate("userId", "name email role registrationStatus")
+            .populate("reviewedBy", "name email")
+            .populate("finalVerification.verifiedBy", "name email")
+            .populate("completionLetter.generatedBy", "name email")
             .sort({ createdAt: -1 });
 
         return res.status(200).json({
@@ -415,7 +495,7 @@ const getAllStudents = async (req, res) => {
 };
 
 // =====================================
-// 3. GET STUDENT BY ID (ADMIN ONLY)
+// 3. GET STUDENT BY ID
 // =====================================
 
 const getStudentById = async (req, res) => {
@@ -431,7 +511,11 @@ const getStudentById = async (req, res) => {
             });
         }
 
-        const student = await Student.findById(id);
+        const student = await Student.findById(id)
+            .populate("userId", "name email role registrationStatus")
+            .populate("reviewedBy", "name email")
+            .populate("finalVerification.verifiedBy", "name email")
+            .populate("completionLetter.generatedBy", "name email");
 
         if (!student) {
             return res.status(404).json({
@@ -456,8 +540,7 @@ const getStudentById = async (req, res) => {
 };
 
 // =====================================
-// 4. UPDATE STUDENT (ADMIN ONLY)
-// WITH STUDENT NOTIFICATION
+// 4. UPDATE STUDENT
 // =====================================
 
 const updateStudent = async (req, res) => {
@@ -473,9 +556,9 @@ const updateStudent = async (req, res) => {
             });
         }
 
-        const existingStudent = await Student.findById(id);
+        const student = await Student.findById(id);
 
-        if (!existingStudent) {
+        if (!student) {
             return res.status(404).json({
                 success: false,
                 message: "Student not found"
@@ -484,6 +567,7 @@ const updateStudent = async (req, res) => {
 
         const studentData = getStudentData(req.body);
 
+        // Email Validation
         if (studentData.email !== undefined) {
             if (
                 typeof studentData.email !== "string" ||
@@ -495,19 +579,17 @@ const updateStudent = async (req, res) => {
                 });
             }
 
-            studentData.email = studentData.email
-                .trim()
-                .toLowerCase();
+            studentData.email =
+                studentData.email.trim().toLowerCase();
         }
 
+        // User ID Validation
         if (req.body.userId !== undefined) {
-
             if (
                 req.body.userId === "" ||
                 req.body.userId === null
             ) {
-                studentData.userId = null;
-
+                student.userId = null;
             } else {
                 const validation = await validateStudentUser(
                     req.body.userId,
@@ -521,44 +603,61 @@ const updateStudent = async (req, res) => {
                     });
                 }
 
-                studentData.userId = validation.user._id;
+                student.userId = validation.user._id;
             }
         }
 
-        const student = await Student.findByIdAndUpdate(
-            id,
-            studentData,
-            {
-                new: true,
-                runValidators: true
+        // Update Student Details
+        Object.assign(student, studentData);
+
+        await student.save();
+
+        // Synchronize Linked User Details
+        if (student.userId) {
+            const linkedUser = await User.findById(student.userId);
+
+            if (linkedUser) {
+                linkedUser.name = getStudentName(student);
+
+                linkedUser.email = student.email;
+
+                linkedUser.phone =
+                    student.phoneNumber || "";
+
+                const addressDetails =
+                    student.addressDetails || {};
+
+                const structuredAddress = [
+                    addressDetails.address,
+                    addressDetails.city,
+                    addressDetails.state,
+                    addressDetails.pincode
+                ]
+                    .filter(Boolean)
+                    .join(", ");
+
+                linkedUser.address =
+                    student.location ||
+                    structuredAddress ||
+                    "";
+
+                // Keep registration status synchronized
+                if (student.registrationStatus) {
+                    linkedUser.registrationStatus =
+                        student.registrationStatus;
+                }
+
+                await linkedUser.save();
             }
-        );
 
-        // Notify Student about profile update
-        if (
-            student.userId &&
-            Object.keys(studentData).length > 0
-        ) {
-            try {
-                await Notification.create({
-                    recipient: student.userId,
-                    sender: getAdminId(req),
-                    title: "Profile Updated",
-                    message: "Your profile details have been updated by the Admin.",
-                    type: "general",
-                    relatedId: student._id
-                });
-
-                console.log(
-                    "Student profile update notification created"
-                );
-
-            } catch (notificationError) {
-                console.error(
-                    "Profile Notification Error:",
-                    notificationError.message
-                );
-            }
+            // Student Notification
+            await sendStudentNotification(
+                student,
+                "Profile Updated",
+                "Your profile details have been updated by the Admin.",
+                "general",
+                getAdminId(req)
+            );
         }
 
         return res.status(200).json({
@@ -570,29 +669,17 @@ const updateStudent = async (req, res) => {
     } catch (error) {
         console.error("Update Student Error:", error);
 
-        if (error.code === 11000) {
-            return res.status(409).json({
-                success: false,
-                message: "Student email already exists"
-            });
-        }
-
-        if (error.name === "ValidationError") {
-            return res.status(400).json({
-                success: false,
-                message: error.message
-            });
-        }
-
-        return res.status(500).json({
+        return res.status(error.code === 11000 ? 409 : 500).json({
             success: false,
-            message: "Unable to update student"
+            message: error.code === 11000
+                ? "Student email already exists"
+                : error.message || "Unable to update student"
         });
     }
 };
 
 // =====================================
-// 5. DELETE STUDENT (ADMIN ONLY)
+// 5. DELETE STUDENT
 // =====================================
 
 const deleteStudent = async (req, res) => {
@@ -633,7 +720,7 @@ const deleteStudent = async (req, res) => {
 };
 
 // =====================================
-// 6. MANUAL SEND WELCOME EMAIL (ADMIN)
+// 6. MANUAL SEND WELCOME EMAIL
 // =====================================
 
 const sendStudentEmail = async (req, res) => {
@@ -662,13 +749,8 @@ const sendStudentEmail = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: "Personalized welcome email sent successfully",
-            email: student.email,
-            studentName:
-                `${student.firstName || ""} ${student.lastName || ""}`.trim(),
-            course: student.internshipDomain,
-            joiningDate: student.joiningDate,
-            internshipDuration: student.internshipDuration
+            message: "Welcome email sent successfully",
+            email: student.email
         });
 
     } catch (error) {
@@ -682,59 +764,1665 @@ const sendStudentEmail = async (req, res) => {
 };
 
 // =====================================
-// 7. GET MY PROGRAM
-// ADMIN: ALL STUDENTS
-// STUDENT: OWN DETAILS ONLY
+// 7. APPROVE STUDENT REGISTRATION
 // =====================================
 
+
+const approveStudentRegistration = async (req, res) => {
+    try {
+        if (!isAdmin(req, res)) return;
+
+        const { id } = req.params;
+
+        if (!isValidId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid student ID"
+            });
+        }
+
+        const student = await Student.findById(id);
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student not found"
+            });
+        }
+
+        if (student.registrationStatus === "Approved") {
+            return res.status(409).json({
+                success: false,
+                message: "Student registration is already approved"
+            });
+        }
+
+        if (student.registrationStatus === "Rejected") {
+            return res.status(409).json({
+                success: false,
+                message: "Rejected registration cannot be approved directly"
+            });
+        }
+
+        // Update Student Registration Status
+        student.registrationStatus = "Approved";
+        student.reviewedBy = getAdminId(req);
+        student.reviewedAt = new Date();
+        student.rejectionReason = "";
+
+        addHistory(student, "registrationHistory", {
+            action: "Registration Approved",
+            remarks: "",
+            performedBy: getAdminId(req)
+        });
+
+        await student.save();
+
+        // Synchronize Linked User Account
+        let linkedUser = null;
+
+        if (student.userId) {
+            linkedUser = await User.findById(student.userId);
+
+            if (linkedUser) {
+                linkedUser.name = getStudentName(student);
+                linkedUser.email = student.email;
+                linkedUser.phone = student.phoneNumber || "";
+
+                const addressDetails =
+                    student.addressDetails || {};
+
+                const structuredAddress = [
+                    addressDetails.address,
+                    addressDetails.city,
+                    addressDetails.state,
+                    addressDetails.pincode
+                ]
+                    .filter(Boolean)
+                    .join(", ");
+
+                linkedUser.address =
+                    student.location ||
+                    structuredAddress ||
+                    "";
+
+                linkedUser.registrationStatus = "Approved";
+
+                await linkedUser.save();
+            }
+        }
+
+        // Student Notification
+        await sendStudentNotification(
+            student,
+            "Internship Registration Approved",
+            "Your internship registration has been approved by TAiM The AI Mentors. Please check your email for the next steps.",
+            "approval",
+            getAdminId(req)
+        );
+
+        // Send Approval Email
+        let emailSent = false;
+
+        try {
+            await sendEmail(
+                student.email,
+                `Internship Registration Approved - ${ORGANIZATION}`,
+                `Dear ${getStudentName(student)},
+
+Your internship registration has been approved.
+
+Internship Domain: ${student.internshipDomain || ""}
+Duration: ${student.internshipDuration || ""}
+
+The internship offer letter process will follow separately.
+
+Regards,
+${ORGANIZATION}`,
+                `
+                <div style="font-family:Arial,sans-serif;line-height:1.7">
+                    <h2>Registration Approved</h2>
+                    <p>Dear ${escapeHtml(getStudentName(student))},</p>
+                    <p>Your internship registration has been approved.</p>
+                    <p><strong>Domain:</strong> ${escapeHtml(student.internshipDomain || "")}</p>
+                    <p><strong>Duration:</strong> ${escapeHtml(student.internshipDuration || "")}</p>
+                    <p>The internship offer letter process will follow separately.</p>
+                    <p>Regards,<br/><strong>${ORGANIZATION}</strong></p>
+                </div>
+                `
+            );
+
+            emailSent = true;
+        } catch (emailError) {
+            console.error(
+                "Approval Email Error:",
+                emailError.message
+            );
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Student registration approved successfully",
+            emailSent,
+            userSynced: Boolean(linkedUser),
+            student
+        });
+
+    } catch (error) {
+        console.error("Approve Registration Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message:
+                error.message ||
+                "Unable to approve student registration"
+        });
+    }
+};
+
+// =====================================
+// 8. REJECT STUDENT REGISTRATION
+// =====================================
+
+
+const rejectStudentRegistration = async (req, res) => {
+    try {
+        if (!isAdmin(req, res)) return;
+
+        const { id } = req.params;
+
+        const reason =
+            typeof req.body.reason === "string"
+                ? req.body.reason.trim()
+                : "";
+
+        if (!isValidId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid student ID"
+            });
+        }
+
+        if (!reason) {
+            return res.status(400).json({
+                success: false,
+                message: "Rejection reason is required"
+            });
+        }
+
+        const student = await Student.findById(id);
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student not found"
+            });
+        }
+
+        // Prevent duplicate rejection
+        if (student.registrationStatus === "Rejected") {
+            return res.status(409).json({
+                success: false,
+                message: "Student registration is already rejected"
+            });
+        }
+
+        // Update Student Registration Status
+        student.registrationStatus = "Rejected";
+        student.rejectionReason = reason;
+        student.reviewedBy = getAdminId(req);
+        student.reviewedAt = new Date();
+
+        // Registration History
+        addHistory(student, "registrationHistory", {
+            action: "Registration Rejected",
+            remarks: reason,
+            performedBy: getAdminId(req)
+        });
+
+        await student.save();
+
+        // Synchronize Linked User Account
+        let linkedUser = null;
+
+        if (student.userId) {
+            linkedUser = await User.findById(student.userId);
+
+            if (linkedUser) {
+                linkedUser.name = getStudentName(student);
+                linkedUser.email = student.email;
+                linkedUser.phone = student.phoneNumber || "";
+
+                const addressDetails =
+                    student.addressDetails || {};
+
+                const structuredAddress = [
+                    addressDetails.address,
+                    addressDetails.city,
+                    addressDetails.state,
+                    addressDetails.pincode
+                ]
+                    .filter(Boolean)
+                    .join(", ");
+
+                linkedUser.address =
+                    student.location ||
+                    structuredAddress ||
+                    "";
+
+                linkedUser.registrationStatus = "Rejected";
+
+                await linkedUser.save();
+            }
+        }
+
+        // Student Notification
+        await sendStudentNotification(
+            student,
+            "Internship Registration Update",
+            `Your registration was not approved. Reason: ${reason}`,
+            "rejection",
+            getAdminId(req)
+        );
+
+        // Send Rejection Email
+        let emailSent = false;
+
+        try {
+            await sendEmail(
+                student.email,
+                `Internship Registration Update - ${ORGANIZATION}`,
+                `Dear ${getStudentName(student)},
+
+Your internship registration was not approved.
+
+Reason: ${reason}
+
+Please contact ${ORGANIZATION} if you need clarification.
+
+Regards,
+${ORGANIZATION}`,
+                `
+                <div style="font-family:Arial,sans-serif;line-height:1.7">
+                    <h2>Registration Update</h2>
+                    <p>Dear ${escapeHtml(getStudentName(student))},</p>
+                    <p>Your registration was not approved.</p>
+                    <p><strong>Reason:</strong> ${escapeHtml(reason)}</p>
+                    <p>Please contact ${ORGANIZATION} if you need clarification.</p>
+                    <p>Regards,<br/><strong>${ORGANIZATION}</strong></p>
+                </div>
+                `
+            );
+
+            emailSent = true;
+
+        } catch (emailError) {
+            console.error(
+                "Rejection Email Error:",
+                emailError.message
+            );
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Student registration rejected",
+            emailSent,
+            userSynced: Boolean(linkedUser),
+            student
+        });
+
+    } catch (error) {
+        console.error(
+            "Reject Registration Error:",
+            error
+        );
+
+        return res.status(500).json({
+            success: false,
+            message:
+                error.message ||
+                "Unable to reject student registration"
+        });
+    }
+};
+
+// =====================================
+// 9. SEND INTERNSHIP OFFER LETTER
+// =====================================
+
+const sendInternshipOfferLetter = async (req, res) => {
+    try {
+        if (!isAdmin(req, res)) return;
+
+        const { id } = req.params;
+
+        if (!isValidId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid student ID"
+            });
+        }
+
+        const student = await Student.findById(id);
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student not found"
+            });
+        }
+
+        if (student.registrationStatus !== "Approved") {
+            return res.status(400).json({
+                success: false,
+                message: "Approve registration before sending offer letter"
+            });
+        }
+
+        if (student.offerLetter?.sent) {
+            return res.status(409).json({
+                success: false,
+                message: "Offer letter has already been sent"
+            });
+        }
+
+        if (!student.email) {
+            return res.status(400).json({
+                success: false,
+                message: "Student email address is missing"
+            });
+        }
+
+        const letterNumber = createLetterNumber("TAIM-OFFER");
+        const issueDate = new Date();
+
+        const pdfDeadline = new Date(
+            issueDate.getTime() + 48 * 60 * 60 * 1000
+        );
+
+        const pdfBuffer = await generateOfferLetterPDF(student, {
+            letterNumber,
+            issueDate,
+            responseDeadline: pdfDeadline
+        });
+
+        if (!Buffer.isBuffer(pdfBuffer)) {
+            throw new Error("Offer letter PDF generation failed");
+        }
+
+        const subject = `Internship Offer Letter - ${ORGANIZATION}`;
+
+        const text = `
+Dear ${getStudentName(student)},
+
+Congratulations!
+
+Your internship registration with ${ORGANIZATION} has been approved.
+
+Please find your official Internship Offer Letter attached.
+
+Internship Domain: ${student.internshipDomain || ""}
+Duration: ${student.internshipDuration || ""}
+Internship Type: Unpaid - No Stipend
+
+Offer Letter Number: ${letterNumber}
+
+You must accept or decline this offer within 48 hours of receiving this email.
+
+Please log in to your student portal and submit your response.
+
+Regards,
+${ORGANIZATION}
+`;
+
+        const html = `
+        <div style="font-family:Arial,sans-serif;line-height:1.7;color:#333">
+            <h2>Internship Offer Letter</h2>
+            <p>Dear ${escapeHtml(getStudentName(student))},</p>
+            <p>Congratulations! Your internship registration with
+            <strong>${ORGANIZATION}</strong> has been approved.</p>
+            <p>Your official Internship Offer Letter is attached.</p>
+            <p><strong>Internship Domain:</strong>
+            ${escapeHtml(student.internshipDomain || "")}</p>
+            <p><strong>Duration:</strong>
+            ${escapeHtml(student.internshipDuration || "")}</p>
+            <p><strong>Internship Type:</strong> Unpaid - No Stipend</p>
+            <p><strong>Offer Letter Number:</strong>
+            ${escapeHtml(letterNumber)}</p>
+            <p style="color:#b45309">
+                Please accept or decline within 48 hours of receiving this email.
+            </p>
+            <p>Log in to your student portal to submit your response.</p>
+            <p>Regards,<br/><strong>${ORGANIZATION}</strong></p>
+        </div>
+        `;
+
+        const emailInfo = await sendEmail(
+            student.email,
+            subject,
+            text,
+            html,
+            [{
+                filename: `${letterNumber}.pdf`,
+                content: pdfBuffer,
+                contentType: "application/pdf"
+            }]
+        );
+
+        const sentAt = new Date();
+
+        const responseDeadline = new Date(
+            sentAt.getTime() + 48 * 60 * 60 * 1000
+        );
+
+        student.offerLetter = {
+            letterNumber,
+            sent: true,
+            sentAt,
+            emailStatus: "Sent",
+            documentUrl: "",
+            internshipType: "Unpaid - No Stipend",
+            emailMessageId: emailInfo?.messageId || "",
+            emailError: ""
+        };
+
+        student.studentResponse = {
+            status: "Pending",
+            responseDeadline,
+            respondedAt: null
+        };
+
+        addHistory(student, "offerHistory", {
+            action: "Offer Letter Sent",
+            remarks: `Offer letter ${letterNumber} emailed successfully.`,
+            performedBy: getAdminId(req)
+        });
+
+        await student.save();
+
+        await sendStudentNotification(
+            student,
+            "Internship Offer Letter Received",
+            "Your offer letter has been emailed. Please accept or decline within 48 hours.",
+            "offer_letter",
+            getAdminId(req)
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Internship offer letter generated and emailed successfully",
+            letterNumber,
+            email: student.email,
+            sentAt,
+            responseDeadline
+        });
+
+    } catch (error) {
+        console.error("Send Internship Offer Letter Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: error.message || "Unable to send internship offer letter"
+        });
+    }
+};
+
+// =====================================
+// 10. STUDENT ACCEPT / DECLINE OFFER
+// =====================================
+
+const respondToOffer = async (req, res) => {
+    try {
+        if (req.user?.role !== "student") {
+            return res.status(403).json({
+                success: false,
+                message: "Only students can respond to an offer"
+            });
+        }
+
+        const userId = getUserId(req);
+        const { response } = req.body;
+
+        if (!userId || !isValidId(userId)) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid user authentication"
+            });
+        }
+
+        if (!["Accepted", "Declined"].includes(response)) {
+            return res.status(400).json({
+                success: false,
+                message: "Response must be Accepted or Declined"
+            });
+        }
+
+        const student = await Student.findOne({ userId });
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student record not found"
+            });
+        }
+
+        if (!student.offerLetter?.sent) {
+            return res.status(400).json({
+                success: false,
+                message: "Offer letter has not been sent"
+            });
+        }
+
+        if (student.studentResponse?.status !== "Pending") {
+            return res.status(409).json({
+                success: false,
+                message: "You have already responded or the offer is no longer active"
+            });
+        }
+
+        const deadline = student.studentResponse.responseDeadline;
+
+        if (!deadline || Date.now() > new Date(deadline).getTime()) {
+            student.studentResponse.status = "No Response";
+            student.studentResponse.noResponseMarkedAt = new Date();
+
+            await student.save();
+
+            await sendAdminNotification(
+                student,
+                "Internship Offer Response Expired",
+                `${getStudentName(student)} did not respond within the 48-hour offer deadline.`,
+                "offer_response"
+            );
+
+            return res.status(410).json({
+                success: false,
+                message: "The 48-hour offer response deadline has expired"
+            });
+        }
+
+        student.studentResponse.status = response;
+        student.studentResponse.respondedAt = new Date();
+
+        addHistory(student, "offerHistory", {
+            action: `Offer ${response}`,
+            remarks: `Student ${response.toLowerCase()} the internship offer.`,
+            performedBy: userId
+        });
+
+        await student.save();
+
+        await sendAdminNotification(
+            student,
+            `Student Offer ${response}`,
+            `${getStudentName(student)} has ${response.toLowerCase()} the internship offer.`,
+            "offer_response"
+        );
+
+        await sendStudentNotification(
+            student,
+            `Offer ${response}`,
+            `Your offer response has been recorded as ${response}.`,
+            "offer_response"
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: `Offer ${response.toLowerCase()} successfully`,
+            studentResponse: student.studentResponse
+        });
+
+    } catch (error) {
+        console.error("Offer Response Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to submit offer response"
+        });
+    }
+};
+
+// =====================================
+// 11. STUDENT SUBMIT DETAILS & DOCUMENTS
+// =====================================
+
+const submitOfferDetails = async (req, res) => {
+    try {
+        if (req.user?.role !== "student") {
+            return res.status(403).json({
+                success: false,
+                message: "Only students can submit internship details"
+            });
+        }
+
+        const userId = getUserId(req);
+
+        if (!userId || !isValidId(userId)) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid user authentication"
+            });
+        }
+
+        const student = await Student.findOne({ userId });
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student record not found"
+            });
+        }
+
+        if (student.studentResponse?.status !== "Accepted") {
+            return res.status(400).json({
+                success: false,
+                message: "Accept the internship offer before submitting details"
+            });
+        }
+
+        const currentStatus = student.offerSubmission?.status;
+
+        if (
+            currentStatus === "Pending Verification" ||
+            currentStatus === "Verified" ||
+            currentStatus === "Rejected"
+        ) {
+            return res.status(409).json({
+                success: false,
+                message: "Your details cannot be submitted in the current status"
+            });
+        }
+
+        const {
+            currentAddress,
+            emergencyContactName,
+            emergencyContactNumber,
+            additionalInformation
+        } = req.body;
+
+        const uploadedFiles = req.files || [];
+
+        if (uploadedFiles.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Please upload at least one required document"
+            });
+        }
+
+        const allowedExtensions = [
+            ".pdf",
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".doc",
+            ".docx"
+        ];
+
+        for (const file of uploadedFiles) {
+            const extension = path.extname(file.originalname).toLowerCase();
+
+            if (!allowedExtensions.includes(extension)) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Invalid document format: ${file.originalname}`
+                });
+            }
+        }
+
+        const documents = uploadedFiles.map((file) => ({
+            documentType: path.extname(file.originalname)
+                .replace(".", "")
+                .toUpperCase(),
+
+            fileName: file.originalname,
+
+            fileUrl: `/uploads/internship-documents/${file.filename}`,
+
+            uploadedAt: new Date(),
+
+            verificationStatus: "Pending",
+
+            remarks: ""
+        }));
+
+        const isResubmission = currentStatus === "Correction Required";
+
+        student.offerSubmission = {
+            status: isResubmission ? "Resubmitted" : "Pending Verification",
+
+            submittedAt: student.offerSubmission?.submittedAt || new Date(),
+
+            lastUpdatedAt: new Date(),
+
+            additionalDetails: {
+                currentAddress: currentAddress || "",
+                emergencyContactName: emergencyContactName || "",
+                emergencyContactNumber: emergencyContactNumber || "",
+                additionalInformation: additionalInformation || ""
+            },
+
+            documents,
+
+            adminRemarks: "",
+            reviewedBy: null,
+            reviewedAt: null
+        };
+
+        student.finalVerification = {
+            status: "Pending",
+            remarks: "",
+            verifiedBy: null,
+            verifiedAt: null
+        };
+
+        addHistory(student, "verificationHistory", {
+            action: isResubmission
+                ? "Details Resubmitted"
+                : "Details Submitted",
+            remarks: "Student submitted internship details and documents.",
+            performedBy: userId
+        });
+
+        await student.save();
+
+        await sendAdminNotification(
+            student,
+            "Internship Details Submitted",
+            `${getStudentName(student)} has submitted internship details and documents for verification.`,
+            "verification"
+        );
+
+        await sendStudentNotification(
+            student,
+            "Details Submitted Successfully",
+            "Your internship details and documents have been submitted successfully. They are waiting for Admin verification.",
+            "verification"
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Internship details and documents submitted successfully",
+            submission: student.offerSubmission
+        });
+
+    } catch (error) {
+        console.error("Submit Offer Details Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: error.message || "Unable to submit internship details"
+        });
+    }
+};
+
+// =====================================
+// 12. ADMIN VERIFY STUDENT DETAILS
+// =====================================
+
+const verifyStudentDetails = async (req, res) => {
+    try {
+        if (!isAdmin(req, res)) return;
+
+        const { id } = req.params;
+        const { status, remarks } = req.body;
+
+        const allowedStatuses = [
+            "Verified",
+            "Correction Required",
+            "Rejected"
+        ];
+
+        if (!isValidId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid student ID"
+            });
+        }
+
+        if (!allowedStatuses.includes(status)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid verification status"
+            });
+        }
+
+        if (
+            ["Correction Required", "Rejected"].includes(status) &&
+            !String(remarks || "").trim()
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Remarks are required for this verification status"
+            });
+        }
+
+        const student = await Student.findById(id);
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student not found"
+            });
+        }
+
+        if (student.studentResponse?.status !== "Accepted") {
+            return res.status(400).json({
+                success: false,
+                message: "Student must accept the offer before verification"
+            });
+        }
+
+        if (
+            !["Pending Verification", "Resubmitted"].includes(
+                student.offerSubmission?.status
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Student must submit internship details before verification"
+            });
+        }
+
+        student.finalVerification = {
+            status,
+            remarks: remarks || "",
+            verifiedBy: getAdminId(req),
+            verifiedAt: new Date()
+        };
+
+        student.offerSubmission.status =
+            status === "Verified"
+                ? "Verified"
+                : status === "Correction Required"
+                    ? "Correction Required"
+                    : "Rejected";
+
+        student.offerSubmission.adminRemarks = remarks || "";
+        student.offerSubmission.reviewedBy = getAdminId(req);
+        student.offerSubmission.reviewedAt = new Date();
+
+        if (Array.isArray(student.offerSubmission.documents)) {
+            student.offerSubmission.documents.forEach((document) => {
+                document.verificationStatus =
+                    status === "Verified"
+                        ? "Verified"
+                        : status === "Rejected"
+                            ? "Rejected"
+                            : "Pending";
+
+                document.remarks = remarks || "";
+            });
+        }
+
+        addHistory(student, "verificationHistory", {
+            action: `Details ${status}`,
+            remarks: remarks || "",
+            performedBy: getAdminId(req)
+        });
+
+        await student.save();
+
+        const notificationMessage =
+            status === "Verified"
+                ? "Your submitted details have been verified by the Admin."
+                : status === "Correction Required"
+                    ? `Please correct your submitted details. Admin remarks: ${remarks}`
+                    : `Your internship application was rejected after verification. Reason: ${remarks}`;
+
+        await sendStudentNotification(
+            student,
+            `Internship Details: ${status}`,
+            notificationMessage,
+            "verification",
+            getAdminId(req)
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: `Student details marked as ${status}`,
+            student
+        });
+
+    } catch (error) {
+        console.error("Student Verification Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: error.message || "Unable to verify student details"
+        });
+    }
+};
+
+// =====================================
+
+// =====================================
+// 13. ADMIN GENERATE INTERNSHIP
+// COMPLETION LETTER (MANUAL ONLY)
+// =====================================
+
+const generateInternshipCompletionLetter = async (req, res) => {
+    let generatedFilePath = null;
+
+    try {
+        if (!isAdmin(req, res)) return;
+
+        const { id } = req.params;
+
+        if (!isValidId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid student ID"
+            });
+        }
+
+        const student = await Student.findById(id);
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student not found"
+            });
+        }
+
+        // 1. Offer must be accepted.
+        if (student.studentResponse?.status !== "Accepted") {
+            return res.status(400).json({
+                success: false,
+                message: "Student must accept the internship offer before completion letter generation"
+            });
+        }
+
+        // 2. Admin verification must be completed.
+        if (student.finalVerification?.status !== "Verified") {
+            return res.status(400).json({
+                success: false,
+                message: "Student details must be verified before completion letter generation"
+            });
+        }
+
+        // 3. Internship must be completed.
+        if (student.internshipStatus !== "Completed") {
+            return res.status(400).json({
+                success: false,
+                message: "Mark the student's internship status as Completed before generating the completion letter"
+            });
+        }
+
+        // 4. Prevent duplicate letters.
+        if (student.completionLetter?.generated) {
+            return res.status(409).json({
+                success: false,
+                message: "Internship Completion Letter has already been generated"
+            });
+        }
+
+        // 5. Validate email.
+        if (!student.email) {
+            return res.status(400).json({
+                success: false,
+                message: "Student email address is missing"
+            });
+        }
+
+        // 6. Validate actual internship dates.
+        const startDate = student.joiningDate;
+        const endDate = student.internshipEndDate;
+
+        if (!startDate || !endDate) {
+            return res.status(400).json({
+                success: false,
+                message: "Internship joining date and actual end date are required before generating the completion letter"
+            });
+        }
+
+        if (new Date(endDate) < new Date(startDate)) {
+            return res.status(400).json({
+                success: false,
+                message: "Internship end date cannot be earlier than joining date"
+            });
+        }
+
+        const letterNumber = createLetterNumber("TAIM-COMP");
+        const issueDate = new Date();
+
+        // 7. Generate PDF with actual internship dates.
+        const pdfBuffer = await generateCompletionLetterPDF(student, {
+            letterNumber,
+            issueDate,
+            startDate,
+            endDate
+        });
+
+        if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
+            throw new Error("Completion letter PDF generation failed");
+        }
+
+        // 8. Create PDF directory.
+        const uploadDirectory = path.join(
+            __dirname,
+            "../uploads/completion-letters"
+        );
+
+        await fs.mkdir(uploadDirectory, {
+            recursive: true
+        });
+
+        const fileName = `${letterNumber}.pdf`;
+
+        generatedFilePath = path.join(
+            uploadDirectory,
+            fileName
+        );
+
+        // 9. Save PDF.
+        await fs.writeFile(generatedFilePath, pdfBuffer);
+
+        const documentUrl = `/uploads/completion-letters/${fileName}`;
+
+        // 10. Email PDF to student.
+        const studentName = getStudentName(student);
+
+        const subject =
+            `Internship Completion Letter - ${ORGANIZATION}`;
+
+        const text = `
+Dear ${studentName},
+
+Congratulations!
+
+You have successfully completed your internship with ${ORGANIZATION}.
+
+Please find your official Internship Completion Letter attached.
+
+Internship Domain: ${student.internshipDomain || ""}
+Internship Duration: ${student.internshipDuration || ""}
+Start Date: ${formatDateForEmail(startDate)}
+End Date: ${formatDateForEmail(endDate)}
+
+Letter Reference: ${letterNumber}
+
+We appreciate your dedication and contribution.
+
+Regards,
+Priyanka Kothapalli
+AI Mentor
+${ORGANIZATION}
+`;
+
+        const html = `
+        <div style="font-family:Arial,sans-serif;line-height:1.7;color:#333">
+            <h2>Internship Completion Letter</h2>
+
+            <p>Dear ${escapeHtml(studentName)},</p>
+
+            <p>Congratulations! You have successfully completed your internship with
+            <strong>${ORGANIZATION}</strong>.</p>
+
+            <p>Your official Internship Completion Letter is attached to this email.</p>
+
+            <p><strong>Internship Domain:</strong>
+            ${escapeHtml(student.internshipDomain || "")}</p>
+
+            <p><strong>Duration:</strong>
+            ${escapeHtml(student.internshipDuration || "")}</p>
+
+            <p><strong>Start Date:</strong>
+            ${escapeHtml(formatDateForEmail(startDate))}</p>
+
+            <p><strong>End Date:</strong>
+            ${escapeHtml(formatDateForEmail(endDate))}</p>
+
+            <p><strong>Letter Reference:</strong>
+            ${escapeHtml(letterNumber)}</p>
+
+            <p>We appreciate your dedication and contribution.</p>
+
+            <p>
+                Regards,<br/>
+                <strong>Priyanka Kothapalli</strong><br/>
+                AI Mentor<br/>
+                ${ORGANIZATION}
+            </p>
+        </div>
+        `;
+
+        await sendEmail(
+            student.email,
+            subject,
+            text,
+            html,
+            [{
+                filename: `${letterNumber}.pdf`,
+                content: pdfBuffer,
+                contentType: "application/pdf"
+            }]
+        );
+
+        // 11. Save completion letter details after email succeeds.
+        student.completionLetter = {
+            letterNumber,
+            generated: true,
+            generatedAt: issueDate,
+            documentUrl,
+            generatedBy: getAdminId(req)
+        };
+
+        addHistory(student, "completionHistory", {
+            action: "Internship Completion Letter Generated",
+            remarks: `Completion letter ${letterNumber} generated and emailed successfully.`,
+            performedBy: getAdminId(req)
+        });
+
+        await student.save();
+
+        // 12. Notify student.
+        await sendStudentNotification(
+            student,
+            "Internship Completion Letter Generated",
+            "Your Internship Completion Letter has been generated and sent to your registered email address.",
+            "completion_letter",
+            getAdminId(req)
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Internship Completion Letter generated and emailed successfully",
+            letterNumber,
+            email: student.email,
+            completionLetter: student.completionLetter,
+            downloadUrl: documentUrl
+        });
+
+    } catch (error) {
+        console.error(
+            "Generate Internship Completion Letter Error:",
+            error
+        );
+
+        // Remove generated PDF if the operation fails.
+        if (generatedFilePath) {
+            try {
+                await fs.unlink(generatedFilePath);
+            } catch (fileError) {
+                console.error(
+                    "Completion Letter Cleanup Error:",
+                    fileError.message
+                );
+            }
+        }
+
+        return res.status(500).json({
+            success: false,
+            message: error.message ||
+                "Unable to generate internship completion letter"
+        });
+    }
+};
+
+
+// =====================================
+// =====================================
+// 15. GET MY LETTERS
+// STUDENT CAN VIEW OWN LETTERS ONLY
+// =====================================
+
+const getMyLetters = async (req, res) => {
+    try {
+        if (req.user?.role?.toLowerCase() !== "student") {
+            return res.status(403).json({
+                success: false,
+                message: "Only students can access their letters"
+            });
+        }
+
+        const userId = getUserId(req);
+
+        if (!userId || !isValidId(userId)) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid user authentication"
+            });
+        }
+
+        const student = await Student.findOne({ userId });
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student record not found"
+            });
+        }
+
+        const savedLetters = Array.isArray(student.letters)
+            ? student.letters
+            : [];
+
+        const getSavedLetter = (type) =>
+            savedLetters.find(
+                (letter) => letter.letterType === type && letter.generated
+            );
+
+        const registrationLetter = getSavedLetter(
+            "REGISTRATION_CONFIRMATION"
+        );
+
+        const offerRecord = getSavedLetter("OFFER");
+
+        const joiningLetter = getSavedLetter("JOINING");
+
+        const completionRecord = getSavedLetter("COMPLETION");
+
+        const experienceLetter = getSavedLetter("EXPERIENCE");
+
+        const certificateLetter = getSavedLetter(
+            "COMPLETION_CERTIFICATE"
+        );
+
+        const offerAvailable =
+            Boolean(offerRecord?.documentUrl) ||
+            Boolean(student.offerLetter?.documentUrl);
+
+        const completionAvailable =
+            Boolean(completionRecord?.documentUrl) ||
+            Boolean(
+                student.completionLetter?.generated &&
+                student.completionLetter?.documentUrl
+            );
+
+        const letters = [
+            {
+                id: "registration",
+                letterType: "REGISTRATION_CONFIRMATION",
+                title: "Registration Confirmation Letter",
+                description: "Your internship registration confirmation.",
+                stage: "Registration",
+                icon: "📄",
+                status: registrationLetter?.documentUrl
+                    ? "Available"
+                    : "Pending",
+                letterNumber: registrationLetter?.letterNumber || "",
+                documentUrl: registrationLetter?.documentUrl || ""
+            },
+            {
+                id: "offer",
+                letterType: "OFFER",
+                title: "Internship Offer Letter",
+                description: "Your official internship offer letter.",
+                stage: "Offer",
+                icon: "📋",
+                status: offerAvailable
+                    ? "Available"
+                    : student.offerLetter?.sent
+                        ? "Generated"
+                        : "Pending",
+                letterNumber:
+                    offerRecord?.letterNumber ||
+                    student.offerLetter?.letterNumber ||
+                    "",
+                documentUrl:
+                    offerRecord?.documentUrl ||
+                    student.offerLetter?.documentUrl ||
+                    ""
+            },
+            {
+                id: "joining",
+                letterType: "JOINING",
+                title: "Internship Joining Letter",
+                description: "Your internship joining confirmation.",
+                stage: "Joining",
+                icon: "📝",
+                status: joiningLetter?.documentUrl
+                    ? "Available"
+                    : "Pending",
+                letterNumber: joiningLetter?.letterNumber || "",
+                documentUrl: joiningLetter?.documentUrl || ""
+            },
+            {
+                id: "completion",
+                letterType: "COMPLETION",
+                title: "Internship Completion Letter",
+                description: "Your internship completion confirmation.",
+                stage: "Completion",
+                icon: "🎓",
+                status: completionAvailable
+                    ? "Available"
+                    : student.completionLetter?.generated
+                        ? "Generated"
+                        : "Pending",
+                letterNumber:
+                    completionRecord?.letterNumber ||
+                    student.completionLetter?.letterNumber ||
+                    "",
+                documentUrl:
+                    completionRecord?.documentUrl ||
+                    student.completionLetter?.documentUrl ||
+                    ""
+            },
+            {
+                id: "experience",
+                letterType: "EXPERIENCE",
+                title: "Experience Letter",
+                description: "Your internship experience details.",
+                stage: "Experience",
+                icon: "🏅",
+                status: experienceLetter?.documentUrl
+                    ? "Available"
+                    : "Pending",
+                letterNumber: experienceLetter?.letterNumber || "",
+                documentUrl: experienceLetter?.documentUrl || ""
+            },
+            {
+                id: "certificate",
+                letterType: "COMPLETION_CERTIFICATE",
+                title: "Completion Certificate",
+                description: "Your official internship completion certificate.",
+                stage: "Certificate",
+                icon: "📜",
+                status: certificateLetter?.documentUrl
+                    ? "Available"
+                    : "Pending",
+                letterNumber: certificateLetter?.letterNumber || "",
+                documentUrl: certificateLetter?.documentUrl || ""
+            }
+        ];
+
+        return res.status(200).json({
+            success: true,
+            message: "Student letters fetched successfully",
+            count: letters.length,
+            letters
+        });
+
+    } catch (error) {
+        console.error("Get My Letters Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to fetch student letters"
+        });
+    }
+};
+// =====================================
+// EXPORT CONTROLLERS
+// =====================================
+
+// =====================================
+// STUDENT PROFILE UPDATE
+// =====================================
+
+
+const updateMyProfile = async (req, res) => {
+    let uploadedFilePath = null;
+    let profileUpdated = false;
+
+    // Remove newly uploaded file if request fails
+    const removeUploadedFile = async () => {
+        if (uploadedFilePath && !profileUpdated) {
+            try {
+                await fs.unlink(uploadedFilePath);
+            } catch (error) {
+                if (error.code !== "ENOENT") {
+                    console.error(
+                        "Uploaded file cleanup error:",
+                        error.message
+                    );
+                }
+            }
+        }
+    };
+
+    try {
+        // Capture uploaded file immediately
+        if (req.file) {
+            uploadedFilePath = req.file.path;
+        }
+
+        // Authentication validation
+        const userId = req.user?.id || req.user?._id;
+
+        if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+            await removeUploadedFile();
+
+            return res.status(401).json({
+                success: false,
+                message: "Authentication required."
+            });
+        }
+
+        // Student role validation
+        if (
+            req.user?.role &&
+            req.user.role.toLowerCase() !== "student"
+        ) {
+            await removeUploadedFile();
+
+            return res.status(403).json({
+                success: false,
+                message: "Only students can update their profile."
+            });
+        }
+
+        // Read request fields
+        const phoneNumber =
+            typeof req.body.phoneNumber === "string"
+                ? req.body.phoneNumber.trim()
+                : undefined;
+
+        const location =
+            typeof req.body.location === "string"
+                ? req.body.location.trim()
+                : typeof req.body.address === "string"
+                    ? req.body.address.trim()
+                    : undefined;
+
+        // Check whether any field was submitted
+        if (
+            phoneNumber === undefined &&
+            location === undefined &&
+            !req.file
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Please provide profile details to update."
+            });
+        }
+
+        // Phone validation
+        if (phoneNumber !== undefined) {
+            if (!phoneNumber) {
+                await removeUploadedFile();
+
+                return res.status(400).json({
+                    success: false,
+                    message: "Phone number cannot be empty."
+                });
+            }
+
+            if (!/^[6-9]\d{9}$/.test(phoneNumber)) {
+                await removeUploadedFile();
+
+                return res.status(400).json({
+                    success: false,
+                    message: "Please enter a valid 10-digit mobile number."
+                });
+            }
+        }
+
+        // Address validation
+        if (location !== undefined && !location) {
+            await removeUploadedFile();
+
+            return res.status(400).json({
+                success: false,
+                message: "Address cannot be empty."
+            });
+        }
+
+        // Find user account
+        const user = await User.findById(userId);
+
+        if (!user) {
+            await removeUploadedFile();
+
+            return res.status(404).json({
+                success: false,
+                message: "User account not found."
+            });
+        }
+
+        if (user.role !== "student") {
+            await removeUploadedFile();
+
+            return res.status(403).json({
+                success: false,
+                message: "Only student accounts can update this profile."
+            });
+        }
+
+        // Find student record
+        const student = await Student.findOne({
+            userId: user._id
+        });
+
+        if (!student) {
+            await removeUploadedFile();
+
+            return res.status(404).json({
+                success: false,
+                message: "Student profile not found."
+            });
+        }
+
+        // Update phone number in both records
+        if (phoneNumber !== undefined) {
+            student.phoneNumber = phoneNumber;
+            user.phone = phoneNumber;
+        }
+
+        // Update address in both records
+        if (location !== undefined) {
+            student.location = location;
+            user.address = location;
+
+            // Synchronize structured address
+            if (!student.addressDetails) {
+                student.addressDetails = {};
+            }
+
+            student.addressDetails.address = location;
+        }
+
+        // Update profile photo
+        if (req.file) {
+            if (!req.file.mimetype?.startsWith("image/")) {
+                await removeUploadedFile();
+
+                return res.status(400).json({
+                    success: false,
+                    message: "Please upload a valid image file."
+                });
+            }
+
+            const profileImage =
+                `/uploads/profile-images/${req.file.filename}`;
+
+            student.profileImage = profileImage;
+            user.profileImage = profileImage;
+        }
+
+        // Save student and user records
+        await student.save();
+        await user.save();
+
+        profileUpdated = true;
+
+        console.log(
+            "Student profile updated successfully:",
+            userId
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Profile updated successfully.",
+
+            student: {
+                _id: student._id,
+                firstName: student.firstName,
+                lastName: student.lastName,
+                email: student.email,
+                phoneNumber: student.phoneNumber,
+                location: student.location,
+                addressDetails: student.addressDetails,
+                profileImage: student.profileImage
+            },
+
+            user: {
+                _id: user._id,
+                name: user.name,
+                email: user.email,
+                phone: user.phone,
+                address: user.address,
+                profileImage: user.profileImage,
+                role: user.role
+            }
+        });
+
+    } catch (error) {
+        console.error(
+            "Student Profile Update Error:",
+            error
+        );
+
+        await removeUploadedFile();
+
+        return res.status(500).json({
+            success: false,
+            message:
+                error.message ||
+                "Unable to update student profile."
+        });
+    }
+};
+
+// =====================================
+// GET MY PROGRAM - STUDENT
+// =====================================
 const getMyProgram = async (req, res) => {
     try {
+        const userId = getUserId(req);
 
-        if (req.user?.role === "admin") {
-
-            const students = await Student.find({})
-                .sort({ createdAt: -1 });
-
-            return res.status(200).json({
-                success: true,
-                role: "admin",
-                count: students.length,
-                students
+        if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid user authentication"
             });
         }
 
-        if (req.user?.role === "student") {
+        const student = await Student.findOne({ userId })
+            .populate("userId", "name email phone address profileImage")
+            .lean();
 
-            const userId = req.user.id || req.user._id;
-
-            if (!userId || !isValidId(userId)) {
-                return res.status(401).json({
-                    success: false,
-                    message: "Invalid user authentication"
-                });
-            }
-
-            const student = await Student.findOne({
-                userId: new mongoose.Types.ObjectId(userId)
-            });
-
-            if (!student) {
-                return res.status(404).json({
-                    success: false,
-                    message: "Your program details are not available"
-                });
-            }
-
-            return res.status(200).json({
-                success: true,
-                role: "student",
-                student
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student record not found"
             });
         }
 
-        return res.status(403).json({
-            success: false,
-            message: "Access denied"
+        return res.status(200).json({
+            success: true,
+            message: "Student program fetched successfully",
+            student,
+            program: {
+                courseName: student.courseName || student.internshipDomain || "",
+                internshipDomain: student.internshipDomain || "",
+                internshipDuration: student.internshipDuration || "",
+                internshipStatus: student.internshipStatus || "",
+                registrationStatus: student.registrationStatus || "",
+                offerLetter: student.offerLetter || null,
+                studentResponse: student.studentResponse || null,
+                finalVerification: student.finalVerification || null
+            }
         });
 
     } catch (error) {
@@ -742,21 +2430,41 @@ const getMyProgram = async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: "Unable to fetch program details"
+            message: "Unable to fetch student program",
+            error: error.message
         });
     }
 };
 
-// =====================================
-// EXPORT CONTROLLERS
-// =====================================
-
 module.exports = {
+    // Admin Student Management
     addStudent,
     getAllStudents,
     getStudentById,
     updateStudent,
     deleteStudent,
     sendStudentEmail,
-    getMyProgram
+
+    // My Program
+    getMyProgram,
+    getMyLetters,
+
+    // Registration Workflow
+    approveStudentRegistration,
+    rejectStudentRegistration,
+
+    // Internship Offer Workflow
+    sendInternshipOfferLetter,
+    respondToOffer,
+    submitOfferDetails,
+
+    // Student Verification
+    verifyStudentDetails,
+
+    // Internship Completion Letter
+    generateInternshipCompletionLetter,
+
+    // Student Profile
+    updateMyProfile
+    
 };
