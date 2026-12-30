@@ -16,6 +16,18 @@ const blacklistedTokens = require("../middleware/tokenBlacklist");
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// ========================================
+// HTML ESCAPE HELPER
+// ========================================
+
+const escapeHtml = (value) => {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+};
 
 // ========================================
 // STUDENT REGISTRATION
@@ -457,42 +469,195 @@ const registerUser = async (req, res) => {
         }
 
         // ========================================
-        // REGISTRATION PDF + STUDENT EMAIL
+        // REGISTRATION PDF + CONGRATULATIONS EMAIL
         // ========================================
 
         try {
             const registrationPDF =
                 await generateRegistrationLetter(student);
 
+            if (
+                !Buffer.isBuffer(registrationPDF) ||
+                registrationPDF.length === 0
+            ) {
+                throw new Error(
+                    "Registration confirmation PDF generation failed"
+                );
+            }
+
+            const emailSubject =
+                "Congratulations! Welcome to TAiM Connect - Registration Confirmation";
+
+            const emailText = `
+Dear ${cleanName},
+
+Congratulations and a warm welcome to TAiM The AI Mentors!
+
+We are delighted to confirm that your internship registration has been received successfully.
+
+REGISTRATION DETAILS
+
+Student Name: ${cleanName}
+Registration ID: ${student._id}
+Email: ${cleanEmail}
+Internship Domain: ${cleanInternshipDomain}
+Internship Duration: ${internshipDuration}
+Registration Status: Pending Admin Approval
+
+WHAT HAPPENS NEXT?
+
+Our administrative team will review your registration.
+Once your application is approved, you will receive a separate approval notification through your registered email address.
+
+Please keep checking your inbox for further updates from TAiM The AI Mentors.
+
+We wish you a successful and rewarding learning journey.
+
+Once again, congratulations and welcome to the TAiM Connect community!
+
+Warm Regards,
+Priyanka Kothapalli
+AI Mentor
+TAiM The AI Mentors
+            `;
+
+            const safeName = escapeHtml(cleanName);
+            const safeEmail = escapeHtml(cleanEmail);
+            const safeDomain = escapeHtml(cleanInternshipDomain);
+            const safeDuration = escapeHtml(internshipDuration);
+            const safeRegistrationId = escapeHtml(student._id);
+
+            const emailHtml = `
+<div style="
+    font-family: Arial, sans-serif;
+    line-height: 1.7;
+    color: #333;
+    max-width: 650px;
+    margin: auto;
+    padding: 20px;
+">
+
+    <h2 style="color: #222;">
+        Congratulations &amp; Welcome to TAiM Connect!
+    </h2>
+
+    <p>Dear <strong>${safeName}</strong>,</p>
+
+    <p>
+        Congratulations and a warm welcome to
+        <strong>TAiM The AI Mentors!</strong>
+    </p>
+
+    <p>
+        We are delighted to confirm that your internship
+        registration has been received successfully.
+    </p>
+
+    <h3>Registration Details</h3>
+
+    <table style="
+        width: 100%;
+        border-collapse: collapse;
+    ">
+        <tr>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                <strong>Student Name</strong>
+            </td>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                ${safeName}
+            </td>
+        </tr>
+
+        <tr>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                <strong>Registration ID</strong>
+            </td>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                ${safeRegistrationId}
+            </td>
+        </tr>
+
+        <tr>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                <strong>Email</strong>
+            </td>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                ${safeEmail}
+            </td>
+        </tr>
+
+        <tr>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                <strong>Internship Domain</strong>
+            </td>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                ${safeDomain}
+            </td>
+        </tr>
+
+        <tr>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                <strong>Duration</strong>
+            </td>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                ${safeDuration}
+            </td>
+        </tr>
+
+        <tr>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                <strong>Registration Status</strong>
+            </td>
+            <td style="padding: 9px; border: 1px solid #ddd;">
+                Pending Admin Approval
+            </td>
+        </tr>
+    </table>
+
+    <h3>What Happens Next?</h3>
+
+    <p>
+        Our administrative team will review your registration.
+        Once your application is approved, you will receive
+        a separate approval notification through your
+        registered email address.
+    </p>
+
+    <p>
+        Please keep checking your inbox for further updates
+        from TAiM The AI Mentors.
+    </p>
+
+    <p>
+        We wish you a successful and rewarding learning journey.
+    </p>
+
+    <p>
+        Once again, congratulations and welcome to the
+        <strong>TAiM Connect community!</strong>
+    </p>
+
+    <p>
+        Warm Regards,<br/>
+        <strong>Priyanka Kothapalli</strong><br/>
+        AI Mentor<br/>
+        TAiM The AI Mentors
+    </p>
+
+    <hr/>
+
+    <p style="font-size: 12px; color: #777;">
+        This is an automated registration confirmation email.
+    </p>
+
+</div>
+            `;
+
             await sendEmail(
                 cleanEmail,
-                "TAiM The AI Mentors - Registration Confirmation",
-
-                `Dear ${cleanName},
-
-Your internship registration has been received successfully.
-
-Internship Domain: ${cleanInternshipDomain}
-Duration: ${internshipDuration}
-Status: Pending Admin Approval.
-
-Please find your Registration Confirmation Letter attached.
-
-Regards,
-TAiM The AI Mentors`,
-
-                `<div style="font-family:Arial,sans-serif;line-height:1.6">
-                    <h2>Registration Confirmation</h2>
-                    <p>Dear ${cleanName},</p>
-                    <p>Your internship registration has been received successfully.</p>
-                    <p><strong>Internship Domain:</strong> ${cleanInternshipDomain}</p>
-                    <p><strong>Duration:</strong> ${internshipDuration}</p>
-                    <p><strong>Status:</strong> Pending Admin Approval</p>
-                    <p>Your Registration Confirmation Letter is attached.</p>
-                    <p>Regards,<br/>
-                    <strong>TAiM The AI Mentors</strong></p>
-                </div>`,
-
+                emailSubject,
+                emailText,
+                emailHtml,
                 [
                     {
                         filename: "TAiM-Registration-Confirmation.pdf",
@@ -503,14 +668,14 @@ TAiM The AI Mentors`,
             );
 
             console.log(
-                "Registration confirmation PDF email sent:",
+                "Registration welcome email and PDF sent successfully:",
                 cleanEmail
             );
 
         } catch (emailError) {
             console.error(
-                "Registration PDF/email error:",
-                emailError.message
+                "Registration welcome email/PDF error:",
+                emailError
             );
         }
 
@@ -539,11 +704,11 @@ Please log in to TAiM Connect and review the application.`,
                     `<div style="font-family:Arial,sans-serif;line-height:1.6">
                         <h2>New Internship Registration</h2>
                         <p>A new student has submitted an application.</p>
-                        <p><strong>Name:</strong> ${cleanName}</p>
-                        <p><strong>Email:</strong> ${cleanEmail}</p>
-                        <p><strong>Phone:</strong> ${cleanPhone}</p>
-                        <p><strong>Internship:</strong> ${cleanInternshipDomain}</p>
-                        <p><strong>Duration:</strong> ${internshipDuration}</p>
+                        <p><strong>Name:</strong> ${escapeHtml(cleanName)}</p>
+                        <p><strong>Email:</strong> ${escapeHtml(cleanEmail)}</p>
+                        <p><strong>Phone:</strong> ${escapeHtml(cleanPhone)}</p>
+                        <p><strong>Internship:</strong> ${escapeHtml(cleanInternshipDomain)}</p>
+                        <p><strong>Duration:</strong> ${escapeHtml(internshipDuration)}</p>
                         <p>Please log in to TAiM Connect to review the application.</p>
                         <strong>TAiM The AI Mentors</strong>
                     </div>`
@@ -629,7 +794,6 @@ Please log in to TAiM Connect and review the application.`,
         });
     }
 };
-
 
 // ========================================
 // USER LOGIN
@@ -742,7 +906,6 @@ const loginUser = async (req, res) => {
     }
 };
 
-
 // ========================================
 // USER LOGOUT
 // ========================================
@@ -768,8 +931,10 @@ const logoutUser = async (req, res) => {
         }
 
         // Verify the blacklist module supports Set.add()
-        if (!blacklistedTokens ||
-            typeof blacklistedTokens.add !== "function") {
+        if (
+            !blacklistedTokens ||
+            typeof blacklistedTokens.add !== "function"
+        ) {
             throw new Error(
                 "Token blacklist module does not support add()"
             );
@@ -791,7 +956,6 @@ const logoutUser = async (req, res) => {
         });
     }
 };
-
 
 // ========================================
 // EXPORT AUTH CONTROLLERS

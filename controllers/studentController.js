@@ -925,16 +925,28 @@ ${ORGANIZATION}`,
 // =====================================
 
 
+
 const rejectStudentRegistration = async (req, res) => {
     try {
+        // ========================================
+        // ADMIN AUTHORIZATION
+        // ========================================
+
         if (!isAdmin(req, res)) return;
 
         const { id } = req.params;
 
+        // ========================================
+        // GET REJECTION REASON
+        // Supports both frontend and backend fields
+        // ========================================
+
         const reason =
-            typeof req.body.reason === "string"
-                ? req.body.reason.trim()
-                : "";
+            typeof req.body.rejectionReason === "string"
+                ? req.body.rejectionReason.trim()
+                : typeof req.body.reason === "string"
+                    ? req.body.reason.trim()
+                    : "";
 
         if (!isValidId(id)) {
             return res.status(400).json({
@@ -946,9 +958,13 @@ const rejectStudentRegistration = async (req, res) => {
         if (!reason) {
             return res.status(400).json({
                 success: false,
-                message: "Rejection reason is required"
+                message: "Please provide a rejection reason"
             });
         }
+
+        // ========================================
+        // FIND STUDENT
+        // ========================================
 
         const student = await Student.findById(id);
 
@@ -959,7 +975,10 @@ const rejectStudentRegistration = async (req, res) => {
             });
         }
 
-        // Prevent duplicate rejection
+        // ========================================
+        // PREVENT DUPLICATE REJECTION
+        // ========================================
+
         if (student.registrationStatus === "Rejected") {
             return res.status(409).json({
                 success: false,
@@ -967,13 +986,26 @@ const rejectStudentRegistration = async (req, res) => {
             });
         }
 
-        // Update Student Registration Status
+        if (student.registrationStatus === "Approved") {
+            return res.status(409).json({
+                success: false,
+                message: "Approved registration cannot be rejected"
+            });
+        }
+
+        // ========================================
+        // UPDATE STUDENT REGISTRATION
+        // ========================================
+
         student.registrationStatus = "Rejected";
         student.rejectionReason = reason;
         student.reviewedBy = getAdminId(req);
         student.reviewedAt = new Date();
 
-        // Registration History
+        // ========================================
+        // REGISTRATION HISTORY
+        // ========================================
+
         addHistory(student, "registrationHistory", {
             action: "Registration Rejected",
             remarks: reason,
@@ -982,7 +1014,10 @@ const rejectStudentRegistration = async (req, res) => {
 
         await student.save();
 
-        // Synchronize Linked User Account
+        // ========================================
+        // SYNCHRONIZE LINKED USER ACCOUNT
+        // ========================================
+
         let linkedUser = null;
 
         if (student.userId) {
@@ -1016,22 +1051,41 @@ const rejectStudentRegistration = async (req, res) => {
             }
         }
 
-        // Student Notification
-        await sendStudentNotification(
-            student,
-            "Internship Registration Update",
-            `Your registration was not approved. Reason: ${reason}`,
-            "rejection",
-            getAdminId(req)
-        );
+        // ========================================
+        // STUDENT NOTIFICATION
+        // ========================================
 
-        // Send Rejection Email
+        let notificationSent = false;
+
+        try {
+            await sendStudentNotification(
+                student,
+                "Internship Registration Update",
+                `Your registration was not approved. Reason: ${reason}`,
+                "rejection",
+                getAdminId(req)
+            );
+
+            notificationSent = true;
+
+        } catch (notificationError) {
+            console.error(
+                "Rejection Notification Error:",
+                notificationError.message
+            );
+        }
+
+        // ========================================
+        // SEND REJECTION EMAIL
+        // ========================================
+
         let emailSent = false;
 
         try {
             await sendEmail(
                 student.email,
                 `Internship Registration Update - ${ORGANIZATION}`,
+
                 `Dear ${getStudentName(student)},
 
 Your internship registration was not approved.
@@ -1042,14 +1096,33 @@ Please contact ${ORGANIZATION} if you need clarification.
 
 Regards,
 ${ORGANIZATION}`,
+
                 `
                 <div style="font-family:Arial,sans-serif;line-height:1.7">
                     <h2>Registration Update</h2>
-                    <p>Dear ${escapeHtml(getStudentName(student))},</p>
-                    <p>Your registration was not approved.</p>
-                    <p><strong>Reason:</strong> ${escapeHtml(reason)}</p>
-                    <p>Please contact ${ORGANIZATION} if you need clarification.</p>
-                    <p>Regards,<br/><strong>${ORGANIZATION}</strong></p>
+
+                    <p>
+                        Dear ${escapeHtml(getStudentName(student))},
+                    </p>
+
+                    <p>
+                        Your internship registration was not approved.
+                    </p>
+
+                    <p>
+                        <strong>Reason:</strong>
+                        ${escapeHtml(reason)}
+                    </p>
+
+                    <p>
+                        Please contact ${escapeHtml(ORGANIZATION)}
+                        if you need clarification.
+                    </p>
+
+                    <p>
+                        Regards,<br/>
+                        <strong>${escapeHtml(ORGANIZATION)}</strong>
+                    </p>
                 </div>
                 `
             );
@@ -1063,10 +1136,15 @@ ${ORGANIZATION}`,
             );
         }
 
+        // ========================================
+        // SUCCESS RESPONSE
+        // ========================================
+
         return res.status(200).json({
             success: true,
-            message: "Student registration rejected",
+            message: "Student registration rejected successfully",
             emailSent,
+            notificationSent,
             userSynced: Boolean(linkedUser),
             student
         });
@@ -1090,8 +1168,13 @@ ${ORGANIZATION}`,
 // 9. SEND INTERNSHIP OFFER LETTER
 // =====================================
 
+
 const sendInternshipOfferLetter = async (req, res) => {
     try {
+        // ========================================
+        // ADMIN AUTHENTICATION
+        // ========================================
+
         if (!isAdmin(req, res)) return;
 
         const { id } = req.params;
@@ -1102,6 +1185,10 @@ const sendInternshipOfferLetter = async (req, res) => {
                 message: "Invalid student ID"
             });
         }
+
+        // ========================================
+        // FETCH STUDENT
+        // ========================================
 
         const student = await Student.findById(id);
 
@@ -1133,27 +1220,60 @@ const sendInternshipOfferLetter = async (req, res) => {
             });
         }
 
-        const letterNumber = createLetterNumber("TAIM-OFFER");
-        const issueDate = new Date();
+        // ========================================
+        // OFFER LETTER DETAILS
+        // ========================================
 
-        const pdfDeadline = new Date(
-            issueDate.getTime() + 48 * 60 * 60 * 1000
+        const letterNumber = createLetterNumber("TAIM-OFFER");
+
+        const sentAt = new Date();
+
+        // Same deadline for PDF and database
+        const responseDeadline = new Date(
+            sentAt.getTime() + 48 * 60 * 60 * 1000
         );
 
-        const pdfBuffer = await generateOfferLetterPDF(student, {
-            letterNumber,
-            issueDate,
-            responseDeadline: pdfDeadline
-        });
+        const internshipType =
+            student.internshipType || "Unpaid - No Stipend";
 
-        if (!Buffer.isBuffer(pdfBuffer)) {
+        const stipend =
+            student.stipend ||
+            "No stipend or salary will be provided";
+
+        // ========================================
+        // GENERATE OFFER LETTER PDF
+        // ========================================
+
+        const studentData = {
+            ...student.toObject(),
+            internshipType,
+            stipend
+        };
+
+        const pdfBuffer = await generateOfferLetterPDF(
+            studentData,
+            {
+                letterNumber,
+                issueDate: sentAt,
+                responseDeadline
+            }
+        );
+
+        if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
             throw new Error("Offer letter PDF generation failed");
         }
 
-        const subject = `Internship Offer Letter - ${ORGANIZATION}`;
+        // ========================================
+        // EMAIL SUBJECT AND CONTENT
+        // ========================================
+
+        const studentName = getStudentName(student);
+
+        const subject =
+            "Internship Offer Letter - " + ORGANIZATION;
 
         const text = `
-Dear ${getStudentName(student)},
+Dear ${studentName},
 
 Congratulations!
 
@@ -1161,59 +1281,126 @@ Your internship registration with ${ORGANIZATION} has been approved.
 
 Please find your official Internship Offer Letter attached.
 
-Internship Domain: ${student.internshipDomain || ""}
-Duration: ${student.internshipDuration || ""}
-Internship Type: Unpaid - No Stipend
+Internship Domain: ${student.internshipDomain || "Not specified"}
+Duration: ${student.internshipDuration || "Not specified"}
+Internship Type: ${internshipType}
+Stipend: ${stipend}
 
 Offer Letter Number: ${letterNumber}
 
 You must accept or decline this offer within 48 hours of receiving this email.
 
-Please log in to your student portal and submit your response.
+Response Deadline: ${responseDeadline.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata"
+})}
+
+Please log in to your TAiM Connect student portal and submit your response.
 
 Regards,
 ${ORGANIZATION}
 `;
 
         const html = `
-        <div style="font-family:Arial,sans-serif;line-height:1.7;color:#333">
+        <div style="
+            font-family: Arial, sans-serif;
+            line-height: 1.7;
+            color: #333;
+            max-width: 600px;
+            margin: auto;
+        ">
+
             <h2>Internship Offer Letter</h2>
-            <p>Dear ${escapeHtml(getStudentName(student))},</p>
-            <p>Congratulations! Your internship registration with
-            <strong>${ORGANIZATION}</strong> has been approved.</p>
-            <p>Your official Internship Offer Letter is attached.</p>
-            <p><strong>Internship Domain:</strong>
-            ${escapeHtml(student.internshipDomain || "")}</p>
-            <p><strong>Duration:</strong>
-            ${escapeHtml(student.internshipDuration || "")}</p>
-            <p><strong>Internship Type:</strong> Unpaid - No Stipend</p>
-            <p><strong>Offer Letter Number:</strong>
-            ${escapeHtml(letterNumber)}</p>
-            <p style="color:#b45309">
-                Please accept or decline within 48 hours of receiving this email.
+
+            <p>
+                Dear ${escapeHtml(studentName)},
             </p>
-            <p>Log in to your student portal to submit your response.</p>
-            <p>Regards,<br/><strong>${ORGANIZATION}</strong></p>
+
+            <p>
+                Congratulations! Your internship registration with
+                <strong>${escapeHtml(ORGANIZATION)}</strong>
+                has been approved.
+            </p>
+
+            <p>
+                Your official Internship Offer Letter is attached
+                to this email as a PDF document.
+            </p>
+
+            <h3>Internship Details</h3>
+
+            <p>
+                <strong>Internship Domain:</strong>
+                ${escapeHtml(student.internshipDomain || "Not specified")}
+            </p>
+
+            <p>
+                <strong>Duration:</strong>
+                ${escapeHtml(student.internshipDuration || "Not specified")}
+            </p>
+
+            <p>
+                <strong>Internship Type:</strong>
+                ${escapeHtml(internshipType)}
+            </p>
+
+            <p>
+                <strong>Stipend:</strong>
+                ${escapeHtml(stipend)}
+            </p>
+
+            <p>
+                <strong>Offer Letter Number:</strong>
+                ${escapeHtml(letterNumber)}
+            </p>
+
+            <hr />
+
+            <p style="color: #b45309;">
+                Please accept or decline this offer within
+                48 hours of receiving this email.
+            </p>
+
+            <p>
+                <strong>Response Deadline:</strong>
+                ${escapeHtml(responseDeadline.toLocaleString("en-IN", {
+                    timeZone: "Asia/Kolkata"
+                }))}
+            </p>
+
+            <p>
+                Log in to your TAiM Connect student portal
+                to submit your response.
+            </p>
+
+            <p>
+                Regards,<br />
+                <strong>${escapeHtml(ORGANIZATION)}</strong>
+            </p>
+
         </div>
         `;
+
+        // ========================================
+        // SEND EMAIL WITH PDF ATTACHMENT
+        // ========================================
 
         const emailInfo = await sendEmail(
             student.email,
             subject,
             text,
             html,
-            [{
-                filename: `${letterNumber}.pdf`,
-                content: pdfBuffer,
-                contentType: "application/pdf"
-            }]
+            [
+                {
+                    filename: letterNumber + ".pdf",
+                    content: pdfBuffer,
+                    contentType: "application/pdf"
+                }
+            ]
         );
 
-        const sentAt = new Date();
-
-        const responseDeadline = new Date(
-            sentAt.getTime() + 48 * 60 * 60 * 1000
-        );
+        // ========================================
+        // SAVE OFFER LETTER DETAILS
+        // ========================================
 
         student.offerLetter = {
             letterNumber,
@@ -1221,7 +1408,7 @@ ${ORGANIZATION}
             sentAt,
             emailStatus: "Sent",
             documentUrl: "",
-            internshipType: "Unpaid - No Stipend",
+            internshipType,
             emailMessageId: emailInfo?.messageId || "",
             emailError: ""
         };
@@ -1232,40 +1419,71 @@ ${ORGANIZATION}
             respondedAt: null
         };
 
+        // ========================================
+        // OFFER HISTORY
+        // ========================================
+
         addHistory(student, "offerHistory", {
             action: "Offer Letter Sent",
-            remarks: `Offer letter ${letterNumber} emailed successfully.`,
+            remarks:
+                "Offer letter " +
+                letterNumber +
+                " emailed successfully.",
             performedBy: getAdminId(req)
         });
 
         await student.save();
 
-        await sendStudentNotification(
-            student,
-            "Internship Offer Letter Received",
-            "Your offer letter has been emailed. Please accept or decline within 48 hours.",
-            "offer_letter",
-            getAdminId(req)
-        );
+        // ========================================
+        // STUDENT NOTIFICATION
+        // ========================================
+
+        try {
+            await sendStudentNotification(
+                student,
+                "Internship Offer Letter Received",
+                "Your offer letter has been emailed. Please accept or decline within 48 hours.",
+                "offer_letter",
+                getAdminId(req)
+            );
+        } catch (notificationError) {
+            console.error(
+                "Offer Letter Notification Error:",
+                notificationError
+            );
+        }
+
+        // ========================================
+        // SUCCESS RESPONSE
+        // ========================================
 
         return res.status(200).json({
             success: true,
-            message: "Internship offer letter generated and emailed successfully",
+            message:
+                "Internship offer letter generated and emailed successfully",
             letterNumber,
             email: student.email,
             sentAt,
-            responseDeadline
+            responseDeadline,
+            emailStatus: "Sent",
+            attachment: letterNumber + ".pdf"
         });
 
     } catch (error) {
-        console.error("Send Internship Offer Letter Error:", error);
+        console.error(
+            "Send Internship Offer Letter Error:",
+            error
+        );
 
         return res.status(500).json({
             success: false,
-            message: error.message || "Unable to send internship offer letter"
+            message:
+                error.message ||
+                "Unable to send internship offer letter"
         });
     }
 };
+
 
 // =====================================
 // 10. STUDENT ACCEPT / DECLINE OFFER
