@@ -23,8 +23,81 @@ const formatDate = (date) => {
 };
 
 // ========================================
+// GET STUDENT DETAILS
+// ========================================
+
+const getStudentName = (student) => {
+    const fullName = (
+        (student.firstName || "") +
+        " " +
+        (student.lastName || "")
+    ).trim();
+
+    return fullName || student.name || "Student";
+};
+
+// ========================================
+// GET REGISTRATION ADDRESS
+// ========================================
+
+const getStudentAddress = (student) => {
+    const details = student.addressDetails || {};
+
+    const addressObject =
+        student.address && typeof student.address === "object"
+            ? student.address
+            : {};
+
+    const personalDetails = student.personalDetails || {};
+
+    const street =
+        details.address ||
+        details.street ||
+        addressObject.address ||
+        addressObject.street ||
+        personalDetails.address ||
+        (typeof student.address === "string"
+            ? student.address
+            : "") ||
+        student.location ||
+        "";
+
+    const city =
+        details.city ||
+        addressObject.city ||
+        personalDetails.city ||
+        student.city ||
+        "";
+
+    const state =
+        details.state ||
+        addressObject.state ||
+        personalDetails.state ||
+        student.state ||
+        "";
+
+    const pincode =
+        details.pincode ||
+        addressObject.pincode ||
+        personalDetails.pincode ||
+        student.pincode ||
+        "";
+
+    const parts = [
+        street,
+        city,
+        state,
+        pincode
+    ]
+        .map(value => String(value || "").trim())
+        .filter(Boolean);
+
+    return parts.join(", ") || "Not provided";
+};
+
+// ========================================
 // OFFER LETTER PDF GENERATOR
-// SINGLE PAGE A4
+// SINGLE A4 PAGE
 // ========================================
 
 const generateOfferLetterPDF = (student, options = {}) => {
@@ -34,11 +107,23 @@ const generateOfferLetterPDF = (student, options = {}) => {
                 throw new Error("Student details are required");
             }
 
-            const studentName =
-                `${student.firstName || ""} ${student.lastName || ""}`.trim();
+            // Convert Mongoose document if required
+            if (typeof student.toObject === "function") {
+                student = student.toObject();
+            }
 
-            if (!studentName || !student.email) {
-                throw new Error("Student name and email are required");
+            const studentName = getStudentName(student);
+            const studentEmail = student.email || "";
+
+            const studentPhone =
+                student.phoneNumber ||
+                student.phone ||
+                "Not provided";
+
+            const studentAddress = getStudentAddress(student);
+
+            if (!studentEmail) {
+                throw new Error("Student email is required");
             }
 
             const {
@@ -55,15 +140,33 @@ const generateOfferLetterPDF = (student, options = {}) => {
                 throw new Error("Offer response deadline is required");
             }
 
+            const internshipType =
+                student.internshipType || "Unpaid - No Stipend";
+
+            const stipend =
+                student.stipend ||
+                "No stipend or salary will be provided";
+
+            const internshipDomain =
+                student.internshipDomain || "Not specified";
+
+            const internshipDuration =
+                student.internshipDuration || "Not specified";
+
+            // ========================================
+            // PDF DOCUMENT SETTINGS
+            // ========================================
+
             const doc = new PDFDocument({
                 size: "A4",
                 margins: {
                     top: 30,
-                    bottom: 35,
+                    bottom: 10,
                     left: 48,
                     right: 48
                 },
-                bufferPages: true
+                bufferPages: true,
+                autoFirstPage: true
             });
 
             const chunks = [];
@@ -74,6 +177,15 @@ const generateOfferLetterPDF = (student, options = {}) => {
 
             const left = 48;
             const contentWidth = 499;
+            const right = left + contentWidth;
+
+            const BLACK = "#111111";
+            const GREY = "#666666";
+            const LIGHT_GREY = "#EEEEEE";
+            const BORDER = "#C8C8C8";
+            const STAMP_BLUE = "#24549A";
+
+            let y = 30;
 
             // ========================================
             // HEADER
@@ -81,22 +193,24 @@ const generateOfferLetterPDF = (student, options = {}) => {
 
             doc
                 .font("Helvetica-Bold")
-                .fontSize(19)
-                .fillColor("#17365D")
-                .text("TAiM THE AI MENTORS", left, 32, {
+                .fontSize(20)
+                .fillColor(BLACK)
+                .text("THE AI MENTORS", left, y, {
                     width: contentWidth,
                     align: "center",
                     lineBreak: false
                 });
 
+            y += 27;
+
             doc
                 .font("Helvetica")
-                .fontSize(8)
-                .fillColor("#555555")
+                .fontSize(9)
+                .fillColor(GREY)
                 .text(
                     "INTERNSHIP TRAINING & DEVELOPMENT",
                     left,
-                    57,
+                    y,
                     {
                         width: contentWidth,
                         align: "center",
@@ -104,12 +218,16 @@ const generateOfferLetterPDF = (student, options = {}) => {
                     }
                 );
 
+            y += 20;
+
             doc
-                .moveTo(left, 76)
-                .lineTo(left + contentWidth, 76)
-                .strokeColor("#17365D")
-                .lineWidth(1.3)
+                .moveTo(left, y)
+                .lineTo(right, y)
+                .lineWidth(1.2)
+                .strokeColor(BLACK)
                 .stroke();
+
+            y += 17;
 
             // ========================================
             // TITLE
@@ -117,42 +235,46 @@ const generateOfferLetterPDF = (student, options = {}) => {
 
             doc
                 .font("Helvetica-Bold")
-                .fontSize(14)
-                .fillColor("#17365D")
-                .text("INTERNSHIP OFFER LETTER", left, 88, {
+                .fontSize(16)
+                .fillColor(BLACK)
+                .text("INTERNSHIP OFFER LETTER", left, y, {
                     width: contentWidth,
                     align: "center",
                     lineBreak: false
                 });
 
+            y += 31;
+
             // ========================================
-            // LETTER DETAILS
+            // REFERENCE AND ISSUE DATE
             // ========================================
 
             doc
                 .font("Helvetica")
                 .fontSize(8.5)
-                .fillColor("#222222");
+                .fillColor(BLACK)
+                .text(
+                    "Offer Reference: " + letterNumber,
+                    left,
+                    y,
+                    {
+                        width: 300,
+                        lineBreak: false
+                    }
+                );
 
             doc.text(
-                `Offer Reference: ${letterNumber}`,
-                left,
-                115,
-                {
-                    lineBreak: false
-                }
-            );
-
-            doc.text(
-                `Issue Date: ${formatDate(issueDate)}`,
+                "Issue Date: " + formatDate(issueDate),
                 left + 290,
-                115,
+                y,
                 {
-                    width: 209,
+                    width: contentWidth - 290,
                     align: "right",
                     lineBreak: false
                 }
             );
+
+            y += 28;
 
             // ========================================
             // STUDENT DETAILS
@@ -161,22 +283,51 @@ const generateOfferLetterPDF = (student, options = {}) => {
             doc
                 .font("Helvetica-Bold")
                 .fontSize(9)
-                .fillColor("#222222")
-                .text("To,", left, 139);
+                .fillColor(BLACK)
+                .text("To,", left, y);
+
+            y += 13;
 
             doc
                 .font("Helvetica-Bold")
                 .fontSize(9)
-                .text(studentName, left, 152);
+                .fillColor(BLACK)
+                .text(studentName, left, y, {
+                    width: contentWidth
+                });
+
+            y += 13;
 
             doc
                 .font("Helvetica")
-                .fontSize(8.5)
-                .text(
-                    `${student.email}${student.phoneNumber ? ` | ${student.phoneNumber}` : ""}`,
-                    left,
-                    165
-                );
+                .fontSize(8.3)
+                .fillColor(BLACK);
+
+            const contactLine =
+                studentEmail + " | " + studentPhone;
+
+            const contactHeight = doc.heightOfString(contactLine, {
+                width: contentWidth
+            });
+
+            doc.text(contactLine, left, y, {
+                width: contentWidth
+            });
+
+            y += contactHeight + 3;
+
+            // Registration address without label
+            const addressHeight = doc.heightOfString(studentAddress, {
+                width: contentWidth,
+                lineGap: 1
+            });
+
+            doc.text(studentAddress, left, y, {
+                width: contentWidth,
+                lineGap: 1
+            });
+
+            y += addressHeight + 12;
 
             // ========================================
             // SUBJECT
@@ -184,13 +335,18 @@ const generateOfferLetterPDF = (student, options = {}) => {
 
             doc
                 .font("Helvetica-Bold")
-                .fontSize(9)
-                .fillColor("#17365D")
+                .fontSize(9.5)
+                .fillColor(BLACK)
                 .text(
                     "Subject: Offer of Internship Opportunity",
                     left,
-                    187
+                    y,
+                    {
+                        width: contentWidth
+                    }
                 );
+
+            y += 25;
 
             // ========================================
             // INTRODUCTION
@@ -199,241 +355,370 @@ const generateOfferLetterPDF = (student, options = {}) => {
             doc
                 .font("Helvetica")
                 .fontSize(8.5)
-                .fillColor("#222222")
-                .text(`Dear ${studentName},`, left, 207);
+                .fillColor(BLACK);
 
-            doc.moveDown(0.5);
+            const greeting = "Dear " + studentName + ",";
 
-            doc.text(
-                "We are pleased to offer you an internship opportunity with TAiM The AI Mentors. This opportunity is intended to provide practical learning experience and exposure to relevant technologies.",
-                {
-                    width: contentWidth,
-                    align: "justify",
-                    lineGap: 2
-                }
-            );
+            doc.text(greeting, left, y, {
+                width: contentWidth
+            });
+
+            y += 17;
+
+            const introduction =
+                "We are pleased to offer you an internship with The AI Mentors. This internship is intended to provide practical learning experience and exposure to relevant technologies.";
+
+            const introHeight = doc.heightOfString(introduction, {
+                width: contentWidth,
+                lineGap: 2
+            });
+
+            doc.text(introduction, left, y, {
+                width: contentWidth,
+                align: "justify",
+                lineGap: 2
+            });
+
+            y += introHeight + 13;
 
             // ========================================
-            // INTERNSHIP DETAILS
+            // INTERNSHIP DETAILS HEADING
             // ========================================
-
-            doc.moveDown(0.7);
 
             doc
                 .font("Helvetica-Bold")
-                .fontSize(9.5)
-                .fillColor("#17365D")
-                .text("Internship Details", {
-                    lineBreak: false
-                });
+                .fontSize(10)
+                .fillColor(BLACK)
+                .text("Internship Details", left, y);
 
-            doc.moveDown(0.35);
+            y += 19;
+
+            // ========================================
+            // INTERNSHIP DETAILS TABLE
+            // ========================================
 
             const details = [
-                ["Organization", "TAiM The AI Mentors"],
                 ["Intern Name", studentName],
-                ["Internship Domain", student.internshipDomain || "Not specified"],
-                ["Duration", student.internshipDuration || "Not specified"],
-                ["Internship Type", "Unpaid Internship"],
-                ["Stipend", "No stipend will be provided"],
+                ["Internship Domain", internshipDomain],
+                ["Duration", internshipDuration],
+                ["Internship Type", internshipType],
+                ["Stipend", stipend],
                 ["Offer Reference", letterNumber]
             ];
 
+            const labelWidth = 145;
+            const rowHeight = 21;
+
             details.forEach(([label, value]) => {
-                const currentY = doc.y;
+                doc
+                    .rect(left, y, contentWidth, rowHeight)
+                    .fillAndStroke(LIGHT_GREY, BORDER);
+
+                doc
+                    .moveTo(left + labelWidth, y)
+                    .lineTo(left + labelWidth, y + rowHeight)
+                    .strokeColor(BORDER)
+                    .lineWidth(0.5)
+                    .stroke();
 
                 doc
                     .font("Helvetica-Bold")
-                    .fontSize(8)
-                    .fillColor("#222222")
-                    .text(`${label}:`, left + 5, currentY, {
-                        width: 115,
+                    .fontSize(8.2)
+                    .fillColor(BLACK)
+                    .text(label, left + 8, y + 6, {
+                        width: labelWidth - 15,
                         lineBreak: false
                     });
 
                 doc
                     .font("Helvetica")
-                    .fontSize(8)
-                    .fillColor("#222222")
-                    .text(String(value), left + 125, currentY, {
-                        width: contentWidth - 135,
+                    .fontSize(8.2)
+                    .fillColor(BLACK)
+                    .text(String(value), left + labelWidth + 9, y + 6, {
+                        width: contentWidth - labelWidth - 16,
                         lineBreak: false
                     });
 
-                doc.y = currentY + 12;
+                y += rowHeight;
             });
+
+            y += 15;
 
             // ========================================
             // TERMS AND CONDITIONS
             // ========================================
 
-            doc.moveDown(0.5);
-
             doc
                 .font("Helvetica-Bold")
-                .fontSize(9.5)
-                .fillColor("#17365D")
-                .text("Terms and Conditions");
+                .fontSize(10)
+                .fillColor(BLACK)
+                .text("Terms and Conditions", left, y);
 
-            doc.moveDown(0.35);
+            y += 19;
+
+            const isUnpaid =
+                /unpaid|no stipend|without stipend/i.test(
+                    internshipType + " " + stipend
+                );
+
+            const stipendTerm = isUnpaid
+                ? "2. This is an unpaid internship; no stipend or salary will be provided."
+                : "2. The stipend, if applicable, will be governed by the internship details stated in this offer.";
 
             const terms = [
                 "1. This internship is offered for educational and practical learning purposes.",
-                "2. This is an unpaid internship. No stipend or salary will be provided.",
-                "3. The intern must follow the organization's training guidelines and professional conduct.",
-                "4. Assigned internship activities and tasks must be completed as communicated.",
-                "5. The intern must maintain confidentiality of organization-related information.",
+                stipendTerm,
+                "3. The intern must follow the organization's guidelines and maintain professional conduct.",
+                "4. Assigned internship activities and tasks must be completed as communicated by the mentor.",
+                "5. The intern must maintain the confidentiality of organization-related information.",
                 "6. The internship is subject to verification of submitted information and documents."
             ];
 
             terms.forEach(term => {
                 doc
                     .font("Helvetica")
-                    .fontSize(7.8)
-                    .fillColor("#222222")
-                    .text(term, {
-                        width: contentWidth,
-                        lineGap: 1
-                    });
+                    .fontSize(7.9)
+                    .fillColor(BLACK);
+
+                const termHeight = doc.heightOfString(term, {
+                    width: contentWidth,
+                    lineGap: 1
+                });
+
+                doc.text(term, left, y, {
+                    width: contentWidth,
+                    lineGap: 1
+                });
+
+                y += termHeight + 4;
             });
+
+            y += 8;
 
             // ========================================
             // ACCEPTANCE DEADLINE
             // ========================================
 
-            doc.moveDown(0.6);
-
             doc
                 .font("Helvetica-Bold")
-                .fontSize(9)
-                .fillColor("#17365D")
-                .text("Offer Acceptance Deadline");
+                .fontSize(10)
+                .fillColor(BLACK)
+                .text("Offer Acceptance Deadline", left, y);
 
-            doc.moveDown(0.3);
+            y += 19;
+
+            const deadlineText =
+                "Please accept or decline this offer within 48 hours of receiving it. " +
+                "The response deadline is " +
+                formatDate(responseDeadline) +
+                ".";
 
             doc
                 .font("Helvetica")
-                .fontSize(8)
-                .fillColor("#222222")
-                .text(
-                    `Please accept or decline this offer within 48 hours of receiving this email. Response deadline: ${formatDate(responseDeadline)}.`,
-                    {
-                        width: contentWidth,
-                        align: "justify",
-                        lineGap: 1
-                    }
-                );
+                .fontSize(8.2)
+                .fillColor(BLACK);
 
-            doc.moveDown(0.4);
+            const deadlineHeight = doc.heightOfString(deadlineText, {
+                width: contentWidth,
+                lineGap: 1
+            });
 
-            doc.text(
-                "To accept this offer, log in to your TAiM Connect student portal and submit your response along with the required details.",
-                {
-                    width: contentWidth,
-                    align: "justify",
-                    lineGap: 1
-                }
-            );
+            doc.text(deadlineText, left, y, {
+                width: contentWidth,
+                lineGap: 1
+            });
+
+            y += deadlineHeight + 5;
+
+            const portalText =
+                "To accept this offer, log in to your TAiM Connect student portal and submit your response along with the required details.";
+
+            const portalHeight = doc.heightOfString(portalText, {
+                width: contentWidth,
+                lineGap: 1
+            });
+
+            doc.text(portalText, left, y, {
+                width: contentWidth,
+                lineGap: 1
+            });
+
+            y += portalHeight + 12;
 
             // ========================================
             // CLOSING
             // ========================================
 
-            doc.moveDown(0.6);
+            const closingText =
+                "We look forward to your participation and wish you success.";
 
             doc
                 .font("Helvetica")
                 .fontSize(8.5)
-                .fillColor("#222222")
-                .text(
-                    "We look forward to your participation and wish you success."
-                );
+                .fillColor(BLACK)
+                .text(closingText, left, y, {
+                    width: contentWidth
+                });
 
-            doc.moveDown(0.5);
-            doc.text("Regards,");
-
-            doc.moveDown(0.6);
-
-            // ========================================
-            // AUTHORIZED REPRESENTATIVES
-            // ========================================
-
-            const signatoryY = doc.y;
+            y += 19;
 
             doc
-                .font("Helvetica-Bold")
+                .font("Helvetica")
                 .fontSize(8.5)
-                .fillColor("#17365D")
-                .text("Srikanth", left, signatoryY);
+                .fillColor(BLACK)
+                .text("Regards,", left, y);
 
-            doc
-                .font("Helvetica")
-                .fontSize(7.8)
-                .fillColor("#222222")
-                .text("Chief Executive Officer (CEO)", left, signatoryY + 12);
+            y += 14;
 
             doc
                 .font("Helvetica-Bold")
-                .fontSize(8.5)
-                .fillColor("#17365D")
-                .text("Akhil Kothapalli", left + 255, signatoryY);
+                .fontSize(9)
+                .fillColor(BLACK)
+                .text("The AI Mentors", left, y);
 
-            doc
-                .font("Helvetica")
-                .fontSize(7.8)
-                .fillColor("#222222")
-                .text("Director", left + 255, signatoryY + 12);
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(8)
-                .fillColor("#17365D")
-                .text(
-                    "TAiM The AI Mentors",
-                    left,
-                    signatoryY + 28
-                );
-
-            doc
-                .font("Helvetica")
-                .fontSize(7.5)
-                .fillColor("#555555")
-                .text(
-                    "Authorized Representatives",
-                    left,
-                    signatoryY + 39
-                );
+            y += 17;
 
             // ========================================
-            // SINGLE PAGE VALIDATION
+            // OFFICIAL TAiM BLUE CIRCULAR STAMP
             // ========================================
 
-            const pageRange = doc.bufferedPageRange();
+            const stampX = right - 65;
+            const stampY = y + 5;
+            const radius = 48;
 
-            if (pageRange.count > 1) {
+            if (stampY + radius > 795) {
                 throw new Error(
-                    "Offer Letter exceeded one page. Please reduce the content or spacing."
+                    "Offer letter content exceeds the available A4 page space. Please check student details and address."
                 );
             }
+
+            doc.save();
+
+            // Outer circle
+            doc
+                .circle(stampX, stampY, radius)
+                .lineWidth(2)
+                .strokeColor(STAMP_BLUE)
+                .stroke();
+
+            // Inner circle
+            doc
+                .circle(stampX, stampY, radius - 5)
+                .lineWidth(1)
+                .strokeColor(STAMP_BLUE)
+                .stroke();
+
+            // Top text
+            doc
+                .font("Helvetica-Bold")
+                .fontSize(5.5)
+                .fillColor(STAMP_BLUE)
+                .text(
+                    "TAiM - THE AI MENTORS",
+                    stampX - 38,
+                    stampY - 27,
+                    {
+                        width: 76,
+                        align: "center",
+                        lineBreak: false
+                    }
+                );
+
+            // Left star
+            doc
+                .font("Helvetica-Bold")
+                .fontSize(9)
+                .fillColor(STAMP_BLUE)
+                .text("*", stampX - 34, stampY - 3, {
+                    lineBreak: false
+                });
+
+            // Right star
+            doc
+                .font("Helvetica-Bold")
+                .fontSize(9)
+                .fillColor(STAMP_BLUE)
+                .text("*", stampX + 29, stampY - 3, {
+                    lineBreak: false
+                });
+
+            // Centre TAiM
+            doc
+                .font("Helvetica-Bold")
+                .fontSize(17)
+                .fillColor(STAMP_BLUE)
+                .text(
+                    "TAiM",
+                    stampX - 32,
+                    stampY - 12,
+                    {
+                        width: 64,
+                        align: "center",
+                        lineBreak: false
+                    }
+                );
+
+            // Yellow/orange dot REMOVED
+
+            // Bottom text
+            doc
+                .font("Helvetica-Bold")
+                .fontSize(5.5)
+                .fillColor(STAMP_BLUE)
+                .text(
+                    "LEARN BUILD GROW",
+                    stampX - 38,
+                    stampY + 20,
+                    {
+                        width: 76,
+                        align: "center",
+                        lineBreak: false
+                    }
+                );
+
+            doc.restore();
 
             // ========================================
             // FOOTER
             // ========================================
 
             doc
+                .moveTo(left, 805)
+                .lineTo(right, 805)
+                .lineWidth(0.6)
+                .strokeColor(BORDER)
+                .stroke();
+
+            doc
                 .font("Helvetica")
                 .fontSize(7.5)
-                .fillColor("#777777")
+                .fillColor(GREY)
                 .text(
-                    "TAiM The AI Mentors | Internship Offer Letter",
+                    "The AI Mentors | Learn - Build - Grow",
                     left,
-                    805,
+                    814,
                     {
                         width: contentWidth,
                         align: "center",
                         lineBreak: false
                     }
                 );
+
+            // ========================================
+            // SINGLE A4 PAGE VALIDATION
+            // ========================================
+
+            const pageRange = doc.bufferedPageRange();
+
+            if (pageRange.count !== 1) {
+                throw new Error(
+                    "Offer letter must contain exactly one A4 page."
+                );
+            }
+
+            // ========================================
+            // FINISH PDF
+            // ========================================
 
             doc.end();
 
@@ -442,5 +727,9 @@ const generateOfferLetterPDF = (student, options = {}) => {
         }
     });
 };
+
+// ========================================
+// EXPORT
+// ========================================
 
 module.exports = generateOfferLetterPDF;
