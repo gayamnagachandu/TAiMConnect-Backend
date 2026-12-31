@@ -70,6 +70,17 @@ const normalizeOrigin = (origin) => {
  
 const allowedOrigins = [
     "http://localhost:5173",
+<<<<<<< HEAD
+    "https://taimconnect.valavalathrimurthulu.workers.dev",
+    process.env.FRONTEND_URL
+].filter(Boolean);
+
+// CORS Middleware
+app.use(cors({
+    origin: (origin, callback) => {
+        if (!origin || allowedOrigins.includes(origin)) {
+            return callback(null, true);
+=======
     ...(process.env.FRONTEND_URL || "")
         .split(",")
         .filter(Boolean)
@@ -121,6 +132,7 @@ app.use(
     helmet({
         crossOriginResourcePolicy: {
             policy: "cross-origin"
+>>>>>>> 25bc781022ec9318b7bb044566159e8349fc00fb
         }
     })
 );
